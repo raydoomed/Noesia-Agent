@@ -30,8 +30,6 @@ _CODE_STYLE = (
     "font-size:9pt;margin:0 0 0 6px;"
 )
 
-_TAG = re.compile(r"<[^>]+>")
-
 
 @lru_cache(maxsize=1)
 def _parser() -> Any:

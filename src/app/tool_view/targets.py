@@ -9,24 +9,6 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from .helpers import is_windows_absolute_path
-
-_URL_SCHEME_RE = re.compile(r'^https?://', re.IGNORECASE)
-_FILE_URL_RE = re.compile(r'^file://', re.IGNORECASE)
-_LOCAL_PATH_RE = re.compile(r'^(?:/|\.{1,2}/|~/).+')
-
-
-def looks_like_url(value: str) -> bool:
-    return bool(_URL_SCHEME_RE.match(value))
-
-
-def looks_like_path(value: str) -> bool:
-    return (
-        bool(_FILE_URL_RE.match(value))
-        or bool(_LOCAL_PATH_RE.match(value))
-        or is_windows_absolute_path(value)
-    )
-
 
 URL_PATTERN = re.compile(r"""https?://[^\s'"<>)\]\u3000-\u303f\uff00-\uffef]+""", re.IGNORECASE)
 

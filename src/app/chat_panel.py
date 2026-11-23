@@ -52,7 +52,7 @@ from app.tool_view.i18n import tr as tool_tr
 
 logger = logging.getLogger(__name__)
 
-_ERROR_NOISE = re.compile(r"[A-Za-z]:[\\/][^\s'\"]*|/(?:[\w.\-]+/)+[\w.\-]+|\b[0-9a-f]{8,}\b|\d+|\s+")
+_ERROR_NOISE = re.compile(r"[A-Za-z]:[\\/][^\s'\"]*|/(?:[\w.\-]+/)+[\w.\-]+|\b[0-9a-fA-F]{8,}\b|\s+")
 
 
 MAX_REVIEW_SUMMARIES = 100
@@ -68,7 +68,7 @@ _SCROLL_KEYS = frozenset({
 
 
 def _error_key(text: str) -> str:
-    """同一条错误 → 同一个指纹：去掉路径、数字、空白的差别再比。"""
+    """同一条错误 → 同一个指纹：去掉路径、空白、id 的差别再比；数字留着——重试次数、状态码不同就是另一条。"""
     return _ERROR_NOISE.sub("#", (text or "").strip().lower())
 
 
@@ -8073,6 +8073,21 @@ class ChatPanel(QtWidgets.QWidget):
 
     def _truncate_from(self, msg: dict) -> None:
         """把这个窗口从某条消息起的内容抹掉（引擎侧已经截断，界面跟上）。"""
+        mark = msg.get("mark")
+        document = self.view.document()
+        target = None
+        probe = document.begin()
+        while probe.isValid():
+            try:
+                hit = probe.userData() is mark
+            except RuntimeError:
+                hit = False
+            if hit:
+                target = probe
+                break
+            probe = probe.next()
+        if target is None:
+            return
         if isinstance(msg.get("row_id"), int):
             self._window.drop_from_row(int(msg["row_id"]))
         self._destroy_msg_bars(msg)
@@ -8094,21 +8109,6 @@ class ChatPanel(QtWidgets.QWidget):
             self._fold_entries = {
                 key: entry for key, entry in self._fold_entries.items() if id(entry) in alive
             }
-        mark = msg.get("mark")
-        document = self.view.document()
-        target = None
-        probe = document.begin()
-        while probe.isValid():
-            try:
-                hit = probe.userData() is mark
-            except RuntimeError:
-                hit = False
-            if hit:
-                target = probe
-                break
-            probe = probe.next()
-        if target is None:
-            return
         cursor = QtGui.QTextCursor(document)
         start = target.position()
         prev = target.previous()
