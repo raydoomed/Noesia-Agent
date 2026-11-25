@@ -263,10 +263,15 @@ def _resample_audio_frame(np, frame, output_length: int):
     if source.size == 0:
         return np.zeros(output_length, dtype=np.int16)
     if source.size > output_length:
-        # Average each source window when reducing (matches the desktop wake capture
-        # path) so speech energy is retained instead of decimated.
-        edges = np.linspace(0, source.size, output_length + 1, dtype=np.int64)
-        values = np.add.reduceat(source, edges[:-1]) / np.diff(edges)
+        from scipy.signal import firwin
+
+        step = source.size / output_length
+        taps = firwin(101, 0.9 / step, window=("kaiser", 8.0))  # type: ignore[arg-type]
+        # Low-pass before averaging so content above the output Nyquist cannot fold back
+        # in; the averaging then keeps speech energy instead of decimating.
+        filtered = np.convolve(source, taps, mode="same")
+        edges = np.linspace(0, filtered.size, output_length + 1, dtype=np.int64)
+        values = np.add.reduceat(filtered, edges[:-1]) / np.diff(edges)
     else:
         # Unusual low-rate devices: interpolate up to the 16 kHz frame size.
         source_positions = np.arange(source.size, dtype=np.float64)

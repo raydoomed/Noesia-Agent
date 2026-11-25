@@ -21,6 +21,7 @@ import PySide6.QtMultimedia as QtMultimedia
 
 KEY_LOW = 10.0
 KEY_HIGH = 60.0
+SEAM_FRAMES = 12
 
 
 def key_bgra(buffer: np.ndarray, *, low: float = KEY_LOW, high: float = KEY_HIGH) -> np.ndarray:
@@ -54,6 +55,21 @@ def key_image(image: QtGui.QImage, *, low: float = KEY_LOW, high: float = KEY_HI
     return image
 
 
+def blend_seam(prev: QtGui.QImage, cur: QtGui.QImage, t: float) -> QtGui.QImage:
+    if prev is None or cur is None or prev.isNull() or cur.isNull() or prev.size() != cur.size():
+        return cur
+    ratio = min(1.0, max(0.0, float(t)))
+    head = prev if prev.format() == QtGui.QImage.Format.Format_ARGB32 else prev.convertToFormat(QtGui.QImage.Format.Format_ARGB32)
+    tail = cur if cur.format() == QtGui.QImage.Format.Format_ARGB32 else cur.convertToFormat(QtGui.QImage.Format.Format_ARGB32)
+    width, height = tail.width(), tail.height()
+    out = tail.copy()
+    a = np.frombuffer(head.constBits(), dtype=np.uint8, count=head.sizeInBytes()).reshape(height, head.bytesPerLine())[:, : width * 4].reshape(height, width, 4)
+    b = np.frombuffer(tail.constBits(), dtype=np.uint8, count=tail.sizeInBytes()).reshape(height, tail.bytesPerLine())[:, : width * 4].reshape(height, width, 4)
+    dst = np.frombuffer(out.bits(), dtype=np.uint8, count=out.sizeInBytes()).reshape(height, out.bytesPerLine())[:, : width * 4].reshape(height, width, 4)
+    dst[...] = np.clip(np.rint(a.astype(np.float32) * (1.0 - ratio) + b.astype(np.float32) * ratio), 0, 255).astype(np.uint8)
+    return out
+
+
 class IdleVideoPlayer(QtCore.QObject):
     """循环播放待机视频，逐帧抠像后以 `frame_ready(QImage)` 发出。"""
 
@@ -75,6 +91,10 @@ class IdleVideoPlayer(QtCore.QObject):
         self._frames = 0
         self._key_ms: list[float] = []
         self._target: QtCore.QSize | None = None
+        self._last_pos = -1
+        self._last_frame: QtGui.QImage | None = None
+        self._seam_from: QtGui.QImage | None = None
+        self._seam_step = 0
 
         self._sink = QtMultimedia.QVideoSink(self)
         self._sink.videoFrameChanged.connect(self._on_frame)
@@ -95,6 +115,10 @@ class IdleVideoPlayer(QtCore.QObject):
         if not self.path.is_file():
             self.failed.emit(f"待机视频不存在：{self.path}")
             return False
+        self._last_pos = -1
+        self._last_frame = None
+        self._seam_from = None
+        self._seam_step = 0
         self._player.setSource(QtCore.QUrl.fromLocalFile(str(self.path)))
         self._player.play()
         return True
@@ -134,6 +158,11 @@ class IdleVideoPlayer(QtCore.QObject):
         image = frame.toImage()
         if image.isNull():
             return
+        position = self._player.position()
+        if position < self._last_pos - 1000:
+            self._seam_from = self._last_frame
+            self._seam_step = 0
+        self._last_pos = position
         if self._target is not None and image.size() != self._target:
             image = image.scaled(self._target, QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, QtCore.Qt.TransformationMode.FastTransformation)
         started = time.perf_counter()
@@ -142,4 +171,11 @@ class IdleVideoPlayer(QtCore.QObject):
         if len(self._key_ms) > 600:
             del self._key_ms[:-600]
         self._frames += 1
-        self.frame_ready.emit(keyed)
+        output = keyed
+        if self._seam_from is not None:
+            self._seam_step += 1
+            output = blend_seam(self._seam_from, keyed, self._seam_step / SEAM_FRAMES)
+            if self._seam_step >= SEAM_FRAMES:
+                self._seam_from = None
+        self._last_frame = keyed
+        self.frame_ready.emit(output)

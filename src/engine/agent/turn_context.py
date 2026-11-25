@@ -949,16 +949,20 @@ def _memory_turn_start_and_prefetch(
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
     _author = turn_author if isinstance(turn_author, dict) else {}
-    with suppress(Exception):
+    try:
         agent._memory_manager.on_turn_start(
             agent._user_turn_count, _query,
             author_id=_author.get("id") or None, author_name=_author.get("name") or None,
             author_is_bot=bool(_author.get("is_bot")),
         )
+    except Exception as e:
+        logger.warning("Memory provider on_turn_start failed for this turn: %s", e, exc_info=True)
     ext_prefetch_cache = ""
-    with suppress(Exception):
-        if not is_trivial_prompt(_query):
+    if not is_trivial_prompt(_query):
+        try:
             ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
+        except Exception as e:
+            logger.warning("Memory provider prefetch failed; no recall injected this turn: %s", e, exc_info=True)
     # Deterministic recall indicator via _emit_status so the model can't silently
     # drop injected memory.
     if ext_prefetch_cache:

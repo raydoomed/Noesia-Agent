@@ -357,7 +357,8 @@ class AvatarRtc(QtCore.QObject):
                     live = (session.create() or {}).get("live") or {}
                 else:
                     raise
-            logger.info("[数字人] 建会话回执：%s", str(live)[:300])
+            logger.info("[数字人] 建会话回执：live_id=%s status=%s",
+                        live.get("live_id") or live.get("id") or "", live.get("status") or "")
             if not self._warm_current(seq):
                 self._discard_warm(session)
                 return
@@ -410,6 +411,11 @@ class AvatarRtc(QtCore.QObject):
         with self._lock:
             self._warm_seq += 1
             self._state = "idle"
+        if self._module is not None:
+            try:
+                self._module.leave()
+            except Exception:  # noqa: BLE001
+                pass
         self._send_run.clear()
         self.ended.emit()
         self.failed.emit(message)
@@ -503,10 +509,25 @@ class AvatarRtc(QtCore.QObject):
             logger.warning("[数字人] 远端音频采样率是 %s，不是 %d", rate, RTC_AUDIO_RATE)
 
 
+    def _set_remote_mute(self, on: bool) -> None:
+        """本地静音/恢复云端音频：打断时靠它立刻闭嘴，指望云端来得及处理是等不到的。
+
+        `_alirtc.pyd` 没这个函数（旧版本）就退回老行为：只发中断信令。
+        """
+        module = self._module
+        mute = getattr(module, "mute_remote_audio", None) if module is not None else None
+        if mute is None:
+            return
+        try:
+            mute(on)
+        except Exception:  # noqa: BLE001
+            logger.debug("[数字人] 远端音频静音没设上", exc_info=True)
+
     def begin_speak(self) -> bool:
         """开口前调用：把攒的帧清掉，启动定速发送线程。没就绪返回 False。"""
         if self._state != "ready" or self._session is None:
             return False
+        self._set_remote_mute(False)
         self._queue.clear()
         self._frames_since_speak = 0
         if self._sender is None or not self._sender.is_alive():
@@ -585,7 +606,8 @@ class AvatarRtc(QtCore.QObject):
         self.notice.emit(text)
 
     def interrupt(self) -> None:
-        """打断：清掉还没推的音频，并让云端立刻闭嘴。"""
+        """打断：本地先静音（RTC 缓冲里还剩的声音也在这一刻停），再让云端闭嘴。"""
+        self._set_remote_mute(True)
         self._queue.clear()
         if self._session is not None:
             self._session.interrupt()

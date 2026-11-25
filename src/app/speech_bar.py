@@ -71,7 +71,7 @@ class SpeechBar(QtWidgets.QFrame):
             return
         if duration_ms <= 0:
             self._progress.setRange(0, 0)
-            self._clock.setText(_clock(position_ms))
+            self._clock.setText(f"已过 {max(int(position_ms), 0) // 1000}s")
             return
         self._progress.setRange(0, 1000)
         self._progress.setValue(min(1000, max(0, int(position_ms * 1000 / duration_ms))))

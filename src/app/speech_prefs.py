@@ -233,6 +233,18 @@ def current() -> dict:
     }
 
 
+def _detail_note(text: str, limit: int = 80) -> str:
+    """服务端原文只在含中文时才给用户看：英文 JSON / HTML 片段既看不懂又占满状态条。
+
+    报错码本身（「DeepSeek 返回 500」）已经说清了是哪一层出的问题，
+    原文留给日志，别让用户对着 `{"error":...}` 猜。
+    """
+    clean = " ".join((text or "").split())
+    if not clean or not any("\u4e00" <= ch <= "\u9fff" for ch in clean):
+        return ""
+    return "：" + clean[:limit]
+
+
 def elevenlabs_error_message(code: int, detail: str = "") -> str:
     """把 ElevenLabs 的 HTTP 状态码翻成人话：401 最常见，是额度用完而不是 Key 写错。"""
     if code == 401:
@@ -259,7 +271,7 @@ def elevenlabs_error_message(code: int, detail: str = "") -> str:
         )
     if 500 <= code < 600:
         return f"ElevenLabs 服务器出错（{code}），过一会儿再试。"
-    return f"ElevenLabs 返回 {code}" + (f"：{detail[:200]}" if detail else "")
+    return f"ElevenLabs 返回 {code}" + _detail_note(detail)
 
 
 def doubao_error_message(code: int, message: str = "") -> str:
@@ -280,7 +292,7 @@ def doubao_error_message(code: int, message: str = "") -> str:
         return "请求太频繁被限流了（429），等一分钟再试。"
     if 500 <= code < 600:
         return f"豆包服务器出错（{code}），过一会儿再试。"
-    detail = f"：{message[:200]}" if message else ""
+    detail = _detail_note(message)
     return f"豆包返回 {code}{detail}"
 
 
@@ -293,7 +305,7 @@ def deepseek_error_message(code: int, message: str = "") -> str:
                 "这段文字被 DeepSeek 的内容审核拦下了（400）：换个说法再念，"
                 "或者这一句先跳过。"
             )
-        return "DeepSeek 没有可念的内容（400）" + (f"：{text[:200]}" if text else "")
+        return "DeepSeek 没有可念的内容（400）" + _detail_note(text)
     if code in (401, 403):
         return (
             f"DeepSeek 不认这把 Key（{code}）：检查 DEEPSEEK_TTS_API_KEY 有没有填错、"
@@ -307,7 +319,7 @@ def deepseek_error_message(code: int, message: str = "") -> str:
         return "DeepSeek 合成超时（504）：这段太长或者服务端排队，过一会儿再试。"
     if 500 <= code < 600:
         return f"DeepSeek 服务器出错（{code}），过一会儿再试。"
-    return f"DeepSeek 返回 {code}" + (f"：{text[:200]}" if text else "")
+    return f"DeepSeek 返回 {code}" + _detail_note(text)
 
 
 def fetch_voices(api_key: str = "") -> list[dict]:
@@ -357,11 +369,6 @@ def usable_default_voice(voices: list[dict]) -> str:
 # ---------- API Key：NoesiaHome/.env ----------
 
 
-def env_file() -> Path:
-    """`.env` 的位置由 `env_keys` 定，这里只是转一下手（界面提示语要用）。"""
-    return env_keys.env_file()
-
-
 def env_key_name(provider: str = "") -> str:
     """这个引擎的 Key 在 `.env` 里叫什么名字：只有 `env_keys.PROVIDERS` 一张表说了算。"""
     return env_keys.env_key(provider or load()["provider"])
@@ -399,7 +406,7 @@ def key_status(provider: str = "") -> tuple[bool, str]:
         return True, "这个引擎不用 Key（Edge 直接出声音）"
     name = env_key_name(provider)
     if read_api_key(provider):
-        env_path = env_file()
+        env_path = env_keys.env_file()
         if env_path.is_file() and name in env_path.read_text(encoding="utf-8", errors="replace"):
             return True, f"已保存（{_env_shown()} 里的 {name}）"
         return True, f"来自环境变量 {name}"
@@ -425,7 +432,7 @@ def missing_key_message(provider: str = "") -> str:
 def _api_key(provider: str = "") -> str:
     key = read_api_key(provider)
     if not key:
-        raise RuntimeError(missing_key_message(provider))
+        raise SpeechError(missing_key_message(provider))
     if not key.isascii() or any(ch.isspace() for ch in key):
-        raise RuntimeError("API Key 里混了中文或空格，重新粘贴一次（只要 sk_ 开头那一串）")
+        raise SpeechError("API Key 里混了中文或空格，重新粘贴一次（只要 sk_ 开头那一串）")
     return key

@@ -32,6 +32,11 @@ dependencies = [
     # （src/assets/check.py）。缺了会 ImportError，不能只放进 extras。
     "numpy>=1.26",
     "pillow>=10",
+    # 语音重采样（speech_stream.Resampler、voice_input._resample）：抗混叠用
+    # scipy 的 firwin 设计低通 + lfilter 带状态滤波（resample_poly 一次吃整段，
+    # TTS 是流式分片，跨片边界会重新起滤波产生咔哒，所以没用它）。
+    # 注意镜像源可能没有当前 Python 版本的 wheel，装不上就加 `-i https://pypi.org/simple`。
+    "scipy>=1.11",
     # 语音：Edge 在线朗读（免费那一档）走这个包。镜像源可能还没收录它，
     # 装不上就加 `-i https://pypi.org/simple`；只用 ElevenLabs 时它不会被 import。
     "edge-tts>=7",

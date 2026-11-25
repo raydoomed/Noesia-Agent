@@ -290,7 +290,13 @@ class MemoryStore:
                 else:
                     fd.seek(0)
                     msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_LOCK, 1)
-            _flock(False)
+            try:
+                _flock(False)
+            except OSError as e:
+                raise RuntimeError(
+                    "Memory file is locked by another Noesia process; it was retried for ~10s "
+                    "and is still held — close the other window or retry in a moment."
+                ) from e
             try:
                 yield
             finally:
@@ -387,11 +393,11 @@ class MemoryStore:
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
-            self._set_entries(target, result[0])
             from noesia_constants import mkdir_under_noesia_home
 
             mkdir_under_noesia_home(path.parent)
             self._write_file(path, result[0])
+            self._set_entries(target, result[0])
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -667,12 +673,14 @@ class MemoryStore:
                 "note": "Write saved. This update is complete — do not repeat it."}
 
     def _render_block(self, target: str, entries: list[str]) -> str:
-        """System prompt block: header + usage indicator + entries ("" when empty)."""
+        """System prompt block: header + usage indicator + identity-precedence note
+        + entries ("" when empty)."""
         if not entries:
             return ""
         content, sep = ENTRY_DELIMITER.join(entries), "═" * 46
         title = MEMORY_BLOCK_HEADERS["user" if target == "user" else "memory"]
-        return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{content}"
+        precedence = "Your identity comes from SOUL.md: where a memory entry contradicts SOUL.md, SOUL.md wins."
+        return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{precedence}\n{content}"
 
     @staticmethod
     def _read_raw_checked(path: Path) -> tuple[str, bool]:

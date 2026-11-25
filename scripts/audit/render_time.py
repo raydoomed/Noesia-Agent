@@ -33,7 +33,7 @@ cases = {
     "ToolScroll": tool_scroll.ToolScroll,
     "ModelDialog": lambda: model_dialog.ModelDialog([]),
 
-    "NameDialog": name_dialog.NameDialog,
+    "SetupNameCard": lambda: name_dialog.SetupNameCard("叫你什么？"),
     "PhotoView": lambda: photo_view.PhotoView("探针图片"),
 }
 

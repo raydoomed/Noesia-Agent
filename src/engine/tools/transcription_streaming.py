@@ -33,6 +33,9 @@ from array import array
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import numpy as np
+from scipy.signal import firwin, lfilter
+
 from agent.memory_provider import spawn_context_thread
 from utils import is_truthy_value
 
@@ -49,18 +52,28 @@ PartialCallback = Callable[[str], None]
 
 
 class Resampler:
-    """Stateful s16le mono rate converter (linear; box-average for integer downsampling)."""
+    """Stateful s16le mono rate converter (FIR anti-alias prefilter, then linear or box-average)."""
 
     def __init__(self, src_rate: int, dst_rate: int) -> None:
         self.src, self.dst = int(src_rate), int(dst_rate)
         self._pos = 0.0  # fractional read position into the carried + new samples
         self._carry = array("h")
+        self._step = self.src / self.dst
+        if self._step > 1:
+            self._taps = firwin(
+                101, 0.9 * self.dst / self.src, window=("kaiser", 8.0)  # type: ignore[arg-type]
+            )
+            self._zi = np.zeros(len(self._taps) - 1, dtype=np.float64)
 
     def __call__(self, pcm: bytes) -> bytes:
         if self.src == self.dst or not pcm:
             return pcm
         samples = array("h")
         samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+        if self._step > 1:
+            raw = np.frombuffer(samples.tobytes(), dtype=np.int16).astype(np.float64)
+            filtered, self._zi = lfilter(self._taps, [1.0], raw, zi=self._zi)
+            samples = array("h", np.rint(np.clip(filtered, -32768, 32767)).astype(np.int16).tobytes())
         if self.src % self.dst == 0:
             data = self._carry + samples
             step = self.src // self.dst

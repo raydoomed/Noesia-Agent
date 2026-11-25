@@ -4,6 +4,8 @@
   "exclude": ["**/__pycache__", "dist", "build"],
   "pythonVersion": "3.14",
   "typeCheckingMode": "standard",
+  "venvPath": ".",
+  "venv": ".venv",
   "executionEnvironments": [
     {
       "root": "src",

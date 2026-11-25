@@ -31,6 +31,9 @@ _BRACKETS = "「」『』《》\"'“”‘’"
 #: 模板占位：`_(pick something)_` 这类不算名字。
 _PLACEHOLDER = re.compile(r"^_\(.*\)_$")
 
+#: 名字里不会出现的字符：冒号后面跟的是正文规则（带逗号、括号、引号的一句话），不是名字。
+_NAME_PUNCT = frozenset("，,。.、;；:：!！?？()（）[]【】{}《》〈〉「」『』\"'“”‘’…—～~\n")
+
 
 def clean_name(value: str) -> str:
     """名字收拾成能写进档案的样子：去掉两端引号/书名号、换行和条目分隔符 `§`。"""
@@ -42,20 +45,25 @@ def format_name(value: str) -> str:
     return f"Name: 「{clean_name(value)}」"
 
 
+def _is_name_value(value: str) -> bool:
+    """值像个名字：有字，且不带标点、括号、引号、破折号——冒号后面一句正文不算。"""
+    return bool(value) and not (_NAME_PUNCT & set(value))
+
+
 def is_name_entry(entry: str) -> bool:
     """整条都是名字行才算（正文里顺带一句的不算），改名字时用它把旧的那条挑出来。"""
     found = NAME_LINE.match(entry)
-    return bool(found) and found.end() == len(entry)
+    return bool(found) and found.end() == len(entry) and _is_name_value(clean_name(found.group(1)))
 
 
 def profile_name(text: str) -> str:
     """挑出名字：只认名字行，正文一概不看；有多条时取最后一条（档案是往下追加的）。"""
     name = ""
     for found in NAME_LINE.finditer(text):
-        value = found.group(1).strip().strip(_BRACKETS).strip()
-        if not value or len(value) > 40 or _PLACEHOLDER.match(value):
+        value = clean_name(found.group(1))
+        if not _is_name_value(value) or len(value) > 40 or _PLACEHOLDER.match(value):
             continue
-        name = " ".join(value.split())
+        name = value
     return name
 
 

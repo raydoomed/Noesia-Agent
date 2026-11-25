@@ -142,6 +142,22 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
 
 
+def _memory_write_showable(args: dict, result: Any) -> bool:
+    """Whether a committed write changed what the frozen prompt snapshot shows. Only
+    remove/patch (single or in a batch) can retract text the session's prompt still carries —
+    an add-only write is invisible until the next rebuild by design (#A16-4). Staged writes
+    changed nothing yet."""
+    ops = args.get("operations")
+    ops = ops if isinstance(ops, list) and ops else [args]
+    if not any(isinstance(op, dict) and op.get("action") in ("remove", "patch", "replace") for op in ops):
+        return False
+    try:
+        payload = json.loads(result) if isinstance(result, str) else result
+    except Exception:
+        return False
+    return isinstance(payload, dict) and payload.get("success") is True and payload.get("staged") is not True
+
+
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
@@ -152,9 +168,11 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
         store=agent._memory_store,
     )
     # Mirror built-in memory writes to external providers; gating lives in
-    # MemoryManager.notify_memory_tool_write.
-    if agent._memory_manager:
-        agent._memory_manager.notify_memory_tool_write(
+    # MemoryManager.notify_memory_tool_write. A review fork has no manager of its own
+    # (skip_memory) and carries the parent's as _memory_write_mirror (#A16-3).
+    manager = agent._memory_manager or getattr(agent, "_memory_write_mirror", None)
+    if manager:
+        manager.notify_memory_tool_write(
             result,
             args,
             build_metadata=lambda: agent._build_memory_write_metadata(
@@ -162,6 +180,11 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 tool_call_id=ctx.tool_call_id,
             ),
         )
+    if _memory_write_showable(args, result):
+        # The prompt block is a snapshot from session start: without a rebuild a removed entry stays in
+        # every request for the rest of the session (#A16-4). One cache miss buys the actual removal.
+        from agent.system_prompt import invalidate_system_prompt
+        invalidate_system_prompt(agent)
     return result
 
 

@@ -23,11 +23,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Iterator
+from typing import Any, Iterator, cast
 
 logger = logging.getLogger(__name__)
 
 import numpy as np
+from scipy.signal import firwin, lfilter
 
 from app.speech_prefs import SpeechError
 
@@ -56,7 +57,10 @@ def _split_for_tts(text: str, limit: int = SEGMENT_CHARS) -> list[str]:
             buf = ""
         while len(sentence) > limit:
             cut = max(sentence.rfind(mark, 0, limit) for mark in "，、：, ")
-            cut = cut + 1 if cut > limit // 3 else limit
+            if cut + 1 >= limit // 3:
+                cut += 1
+            else:
+                cut = limit
             pieces.append(sentence[:cut])
             sentence = sentence[cut:]
         if len(buf) + len(sentence) > limit:
@@ -77,14 +81,22 @@ class Resampler:
         self.step = source_rate / target_rate
         self.buffer = np.zeros(0, dtype=np.float32)
         self.phase = 0.0
+        if self.step != 1.0:
+            # 降采样要抗混叠、升采样要压镜像：两边都按较低那个采样率的奈奎斯特切一刀。
+            low = min(source_rate, target_rate) / max(source_rate, target_rate)
+            self._taps = firwin(
+                101, 0.9 * low, window=cast(Any, ("kaiser", 8.0))
+            )
+            self._zi = np.zeros(len(self._taps) - 1, dtype=np.float64)
 
     def push(self, pcm: bytes) -> bytes:
         """喂一段原始 PCM，返回重采样后的 24k PCM（可能为空，凑不满一个点）。"""
         if not pcm or self.step == 1.0:
             return pcm
-        block = np.concatenate(
-            [self.buffer, np.frombuffer(pcm, dtype=np.int16).astype(np.float32)]
-        )
+        fresh = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+        if self.step != 1.0:
+            fresh, self._zi = lfilter(self._taps, [1.0], fresh, zi=self._zi)
+        block = np.concatenate([self.buffer, fresh])
         out: list[float] = []
         while self.phase + 1 < len(block):
             index = int(self.phase)
@@ -104,8 +116,8 @@ class Resampler:
 def _silent_reason(chosen: dict, name: str) -> str:
     """一句都没合成出来时说清为什么。
 
-    豆包的英语音色（Dacey/Stokie 这些）只认英文：中文文本过去它回 `code=20000000 OK`
-    加零字节音频，不报错、不出声，看着像程序坏了。
+    豆包的非中文音色（英语、日语、泰语这些）只认自己那门语言：中文文本过去它回
+    `code=20000000 OK` 加零字节音频，不报错、不出声，看着像程序坏了。
     """
     if chosen.get("provider") == "doubao":
         from app.speech_prefs import DOUBAO_VOICES
@@ -114,6 +126,8 @@ def _silent_reason(chosen: dict, name: str) -> str:
         lang = next((str(v["lang"]) for v in DOUBAO_VOICES if v["id"] == voice_id), "")
         if "英语" in lang:
             return f"{name} 一个字节都没合成出来——豆包的英语音色只念英文，中文的回答它念不出来。换成中文音色就能念。"
+        if lang and lang != "中文":
+            return f"{name} 一个字节都没合成出来——豆包的{lang}音色只念{lang}，中文的回答它念不出来。换成中文音色就能念。"
     return f"{name} 一个字节都没合成出来，换个音色再试。"
 
 
@@ -249,13 +263,20 @@ def _stream_edge(text: str, chosen: dict) -> Iterator[bytes]:
     except ImportError:
         raise SpeechError("没装 edge-tts：先 pip install edge-tts") from None
 
-    decoder = subprocess.Popen(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-         "-f", "s16le", "-ar", str(TARGET_RATE), "-ac", "1", "pipe:1"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
-        creationflags=_NO_WINDOW,
-    )
+    try:
+        decoder = subprocess.Popen(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+             "-f", "s16le", "-ar", str(TARGET_RATE), "-ac", "1", "pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+            creationflags=_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        raise SpeechError(
+            "没装 ffmpeg：朗读要用它把音频转成播放用的采样率，装好再试"
+            "（winget install Gyan.FFmpeg 或官网下 zip）"
+        ) from None
     stop = threading.Event()
+    failure: list[BaseException] = []
 
     def pump() -> None:
         async def run() -> None:
@@ -267,8 +288,9 @@ def _stream_edge(text: str, chosen: dict) -> Iterator[bytes]:
 
         try:
             asyncio.run(run())
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
             logger.exception("[朗读] 合成流出错")
+            failure.append(exc)
         finally:
             stop.set()
             try:
@@ -277,12 +299,15 @@ def _stream_edge(text: str, chosen: dict) -> Iterator[bytes]:
             except Exception:  # noqa: BLE001
                 pass
 
-    threading.Thread(target=pump, daemon=True).start()
+    worker = threading.Thread(target=pump, daemon=True)
+    worker.start()
     assert decoder.stdout is not None
+    produced = 0
     try:
         while True:
             block = decoder.stdout.read(4096)
             if block:
+                produced += 1
                 yield block
                 continue
             if stop.is_set() or decoder.poll() is not None:
@@ -295,6 +320,14 @@ def _stream_edge(text: str, chosen: dict) -> Iterator[bytes]:
             decoder.wait(timeout=5)
         except Exception:  # noqa: BLE001
             pass
+        worker.join(timeout=2)
+    if failure:
+        # 合成中途断了：ffmpeg 只会照已经收到的部分解出一小段，剩下的字静默没了。
+        if produced:
+            raise SpeechError(
+                "Edge 的合成流中途断了，这一句没念完：网络不稳或者语音服务暂时不可用，再试一次。"
+            )
+        raise SpeechError("Edge 没给出任何音频：网络不稳或者语音服务暂时不可用，再试一次。")
 
 
 def _stream_elevenlabs(text: str, chosen: dict) -> Iterator[bytes]:

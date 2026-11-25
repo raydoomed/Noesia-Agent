@@ -164,6 +164,17 @@ def _call_engine_hook(engine: Any, hook: str, *args, **kwargs) -> None:
         logger.debug("context engine %s during transition: %s", hook, exc)
 
 
+def _turn_messages(messages: list) -> list:
+    """Only the messages of the turn just finished: everything from its user row on. Providers that
+    archive ``messages`` used to get the whole transcript every turn, so the same conversation was
+    re-uploaded once per turn (#A16-6). Falls back to the last exchange when no user row is found."""
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if isinstance(message, dict) and str(message.get("role") or "").lower() == "user":
+            return list(messages[index:])
+    return list(messages[-2:])
+
+
 def _positive_int(value: Any) -> Optional[int]:
     """``value`` when it is a real positive int (bools excluded), else None."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
@@ -910,7 +921,9 @@ class AIAgent(
         if not (user_text and response_text):
             return
         try:
-            sync_kwargs = {"session_id": self.session_id or "", **({"messages": messages} if messages is not None else {})}
+            sync_kwargs = {"session_id": self.session_id or ""}
+            if messages is not None:
+                sync_kwargs["messages"] = _turn_messages(messages)
             # Stashed by build_turn_context() for this turn, None on a human turn.
             turn_author = getattr(self, "_turn_author", None)
             if turn_author is not None:
@@ -919,8 +932,13 @@ class AIAgent(
             # Sibling of the build_turn_context() prefetch gate: don't key recall on zero-signal prompts.
             if not is_trivial_prompt(user_text):
                 self._memory_manager.queue_prefetch_all(user_text, session_id=self.session_id or "")
-        except Exception:
-            pass
+        except Exception as e:
+            # A silently dropped turn is a lost memory with no trace (#A16-13): count it per session.
+            self._memory_sync_failures = getattr(self, "_memory_sync_failures", 0) + 1
+            logger.warning(
+                "Memory provider turn sync failed (%d this session); this turn was not mirrored: %s",
+                self._memory_sync_failures, e, exc_info=True,
+            )
 
     def release_clients(self) -> None:
         """Release LLM clients, child agents and memory providers WITHOUT tearing down session tool state (gateway

@@ -1892,6 +1892,9 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     )
     agent.max_compression_attempts = cs.max_attempts
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
+    # External recall is replayed on every turn, so its ceiling follows this model's window (#A16-7).
+    if agent._memory_manager is not None:
+        agent._memory_manager.set_context_length(getattr(agent.context_compressor, "context_length", None))
 
 
 def _enforce_minimum_context(agent):

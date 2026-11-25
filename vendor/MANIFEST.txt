@@ -1,8 +1,9 @@
 # Noesia vendor 清单（随包运行环境：不进仓库，只跟发布整合包走）
-# 生成 2026-11-23 17:43 (+0800) · 14731 个文件 · 1.35 GB
+# 生成 2026-11-23 17:43 (+0800) · 14732 个文件 · 1.39 GB
 #
-# 校验（在项目根目录跑；Windows 上用随包的 git-bash）：
-#   sha256sum -c vendor/MANIFEST.txt
+# 校验（先进 vendor 目录；Windows 上用随包的 git-bash）：
+#   cd vendor && sha256sum -c MANIFEST.txt
+# 条目路径都相对 vendor/（wheels/… python314/…），在项目根目录跑会整份 FAILED。
 # 全 OK 说明这份 vendor 跟发布时逐字节一致；报 FAILED 就是被删了或被改了（杀毒软件最常见）。
 #
 # 不含 vendor/git/etc/mtab：那是 git-bash 每次启动重写的挂载表，内容随运行变化，永远对不上。
@@ -14705,6 +14706,7 @@ e889d57d51ac913c23e8d1843a29f0356a473519983959b34c6177698e4a3aef  wheels/resvg_p
 837c6b305e26fe0f75b15c92cf3b2ba29e0ae19dc40b1c557b026cb426347d0c  wheels/rpds_py-2026.9.1-cp314-cp314-win_amd64.whl
 048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba  wheels/ruamel.yaml-0.18.16-py3-none-any.whl
 ac9b8d5fa4bb7fd2917ab5027f60d4234345fd366fe39aa711d5dca090aa1467  wheels/ruamel_yaml_clib-0.2.15-cp314-cp314-win_amd64.whl
+78a0d7c918e74a232394117160e7e3db503377572a45bcef8826e4ab8a35feba  wheels/scipy-1.18.1-cp314-cp314-win_amd64.whl
 ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2  wheels/setuptools-84.2.1-py3-none-any.whl
 a1906cb8116869178c64b6bab52623bbc8b4ceed7b30bfc3c9aa0f6e67f6438e  wheels/shiboken6-6.12.0-cp310-abi3-win_amd64.whl
 4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274  wheels/six-1.17.0-py2.py3-none-any.whl

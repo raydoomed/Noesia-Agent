@@ -12,9 +12,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from pathlib import Path
+from typing import Any
+
+try:
+    import fcntl as _fcntl_module
+except ImportError:
+    _fcntl_module = None
+
+try:
+    import msvcrt as _msvcrt_module
+except ImportError:
+    _msvcrt_module = None
+
+fcntl: Any = _fcntl_module
+msvcrt: Any = _msvcrt_module
 
 import PySide6.QtCore as QtCore
 import PySide6.QtGui as QtGui
@@ -58,6 +73,54 @@ def _read_memory_file(name: str) -> str:
 
 
 MEMORY_DELIMITER = "\n§\n"
+
+
+@contextlib.contextmanager
+def _memory_lock(path: Path):
+    """和引擎同一把锁（`MEMORY.md.lock`），免得两侧同时写互相覆盖。"""
+    if fcntl is None and msvcrt is None:
+        yield
+        return
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        handle = os.fdopen(raw, "r+", encoding="utf-8")
+    except BaseException:
+        os.close(raw)
+        raise
+    with handle:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                if fcntl is not None:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                else:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _read_memory_current(name: str) -> str:
+    """磁盘上现在那份，规范化后。读不到就抛——绝不拿空串去覆盖真内容。"""
+    try:
+        raw = _memory_file(name).read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return ""
+    return _memory_text(_memory_entries(raw))
+
+
+def _read_memory_current_safe(name: str) -> str | None:
+    """开窗时记一份基线；读不到返回 None，保存时据此拒绝覆盖。"""
+    try:
+        return _read_memory_current(name)
+    except OSError:
+        return None
 
 
 def _memory_entries(text: str) -> list[str]:
@@ -757,6 +820,7 @@ class ModelDialog(QtWidgets.QDialog):  # type: ignore[misc]
 
         self._save_button = save
         self._initial = self._snapshot_pages()
+        self._lock_memory_if_unreadable()
 
     def _live_label(
         self, parent: QtWidgets.QWidget, text: str, style: str = ""
@@ -2466,22 +2530,47 @@ class ModelDialog(QtWidgets.QDialog):  # type: ignore[misc]
                 return "fail"
             prepared.append((name, text, old, label))
 
+        self._initial["memory_disk"] = list(self._initial.get("memory_disk", (None, None)))
+        disk_at_open = self._initial["memory_disk"]
         try:
-            for name, text, old, _label in prepared:
+            for index, (name, text, old, _label) in enumerate(prepared):
                 if text == old:
                     continue
                 path = _memory_file(name)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-                try:
-                    temp.write_text(text, encoding="utf-8", newline="")
-                    temp.replace(path)
-                except BaseException:
+                with _memory_lock(path):
+                    baseline = disk_at_open[index] if index < len(disk_at_open) else None
+                    if baseline is None:
+                        self._memory_hint.setStyleSheet(self.FAIL_STYLE)
+                        self._memory_hint.setText(
+                            f"打开设置时没读到 {name}，现在不敢写——怕把你原来的记忆整份覆盖掉。"
+                            "检查文件权限或占用后，关掉这一页重新打开。"
+                        )
+                        return "fail"
                     try:
-                        temp.unlink()
-                    except OSError:
-                        pass
-                    raise
+                        current = _read_memory_current(name)
+                    except OSError as exc:
+                        self._memory_hint.setStyleSheet(self.FAIL_STYLE)
+                        self._memory_hint.setText(f"读不到 {name} 现在的内容（{exc}），为免覆盖已停下。")
+                        return "fail"
+                    if current != baseline:
+                        self._memory_hint.setStyleSheet(self.FAIL_STYLE)
+                        self._memory_hint.setText(
+                            f"{name} 在设置窗打开之后被改过（多半是她刚写了记忆）。"
+                            "关掉这一页重新打开再改，免得把新的那条覆盖掉。"
+                        )
+                        return "fail"
+                    temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                    try:
+                        temp.write_text(text, encoding="utf-8", newline="")
+                        temp.replace(path)
+                    except BaseException:
+                        try:
+                            temp.unlink()
+                        except OSError:
+                            pass
+                        raise
+                    disk_at_open[index] = text
             if (user_limit, memory_limit) != self._limits_at_open:
                 set_engine_config(
                     ROOT / runtime_settings().engine.core_path,
@@ -2567,7 +2656,35 @@ class ModelDialog(QtWidgets.QDialog):  # type: ignore[misc]
             "workspace": self._workspace_edit.text().strip(),
             "soul": self._soul_edit.toPlainText(),
             "memory": self._memory_snapshot(),
+            "memory_disk": (
+                _read_memory_current_safe("USER.md"),
+                _read_memory_current_safe("MEMORY.md"),
+            ),
         }
+
+    def _lock_memory_if_unreadable(self) -> None:
+        blocked = [
+            name for name, baseline in zip(("USER.md", "MEMORY.md"), self._initial["memory_disk"])
+            if baseline is None
+        ]
+        if not blocked:
+            return
+        names = "、".join(blocked)
+        reason = (
+            f"打开设置时没读到 {names}，不敢拿空内容去写——「保存并启用」已禁用，记忆这一页只能看。"
+            "检查文件权限或占用后，关掉设置重新打开。"
+        )
+        self._save_button.setEnabled(False)
+        self._save_button.setToolTip(f"打开设置时没读到 {names}：先解决读不到的问题，再重新打开设置保存。")
+        self._user_edit.setReadOnly(True)
+        self._note_edit.setReadOnly(True)
+        self._name_edit.setReadOnly(True)
+        self._user_limit.setReadOnly(True)
+        self._note_limit.setReadOnly(True)
+        self._warn.setStyleSheet(self.FAIL_STYLE)
+        self._warn.setText(reason)
+        self._memory_hint.setStyleSheet(self.FAIL_STYLE)
+        self._memory_hint.setText(reason)
 
     def _mark_saved(self, page: str) -> None:
         """记下这一页这次真的落地了（`main.py` 按这个逐项收尾，不再猜是哪个页签）。"""

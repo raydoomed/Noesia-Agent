@@ -519,31 +519,37 @@ def _timestamp_line(agent: Any) -> str:
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
 
 
+_MEMORY_READ_ONLY_NOTE = (
+    "The memory tool is not available in this session: read these entries, "
+    "but you cannot add, replace or remove any."
+)
+
+
 def _memory_parts(agent: Any) -> list[str]:
-    """Built-in memory/USER.md blocks plus the external provider block (gated on
-    the same check ``inject_memory_provider_tools`` uses, so we never advertise
-    tools the toolset config gated off)."""
+    """Built-in memory/USER.md blocks plus the external provider block, both gated on
+    the same surface check ``inject_memory_provider_tools`` uses: nothing is
+    advertised as writable when the toolset config gated the 'memory' tool off."""
     parts: list[str] = []
+    try:
+        from agent.memory_manager_tools import memory_provider_tools_exposed as _mem_exposed
+    except Exception:
+        _mem_exposed = None
+    tool_exposed = _mem_exposed is None or _mem_exposed(agent)
     if agent._memory_store:
         for enabled, kind in ((agent._memory_enabled, "memory"), (agent._user_profile_enabled, "user")):
             block = agent._memory_store.format_for_system_prompt(kind) if enabled else None
             if block:
-                parts.append(block)
-    # External memory provider system prompt block (additive to built-in). Gated on the same check
-    # ``inject_memory_provider_tools`` uses so we never advertise provider tools that the agent's toolset
-    # configuration has already gated off (#81014).
-    if agent._memory_manager:
+                parts.append(block if tool_exposed else f"{block}\n{_MEMORY_READ_ONLY_NOTE}")
+    # External memory provider block (additive to built-in). Same gate as
+    # ``inject_memory_provider_tools`` so we never advertise provider tools that the agent's
+    # toolset configuration has already gated off (#81014).
+    if agent._memory_manager and tool_exposed:
         try:
-            from agent.memory_manager_tools import memory_provider_tools_exposed as _mem_exposed
+            _ext_mem_block = agent._memory_manager.build_system_prompt()
         except Exception:
-            _mem_exposed = None
-        if _mem_exposed is None or _mem_exposed(agent):
-            try:
-                _ext_mem_block = agent._memory_manager.build_system_prompt()
-            except Exception:
-                _ext_mem_block = None
-            if _ext_mem_block:
-                parts.append(_ext_mem_block)
+            _ext_mem_block = None
+        if _ext_mem_block:
+            parts.append(_ext_mem_block)
     return parts
 
 

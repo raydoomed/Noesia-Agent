@@ -42,7 +42,6 @@ def _parser() -> Any:
             md.enable(rule)
         except Exception:  # noqa: BLE001
             pass
-    md.options["highlight"] = _highlight
     return md
 
 
@@ -80,29 +79,35 @@ def code_text(text: str) -> str:
     return "\n".join(line.replace("\xa0", " ").rstrip() for line in text.split("\n"))
 
 
-def _highlight(code: str, lang: str, _attrs: str = "") -> str:
-    """代码块上色；认不出语言就原样等宽显示（不猜）。"""
-    body = ""
-    try:
-        from pygments import highlight
-        from pygments.formatters import HtmlFormatter
-        from pygments.lexers import get_lexer_by_name
+_IMG_FILE_SRC = re.compile(r"(!\[[^\]\n]*\]\()\s*file:///([^)\n]+?)\s*\)")
 
-        lexer = get_lexer_by_name(lang) if lang else None
-        if lexer is not None:
-            body = highlight(code, lexer, HtmlFormatter(noclasses=True, style="monokai", nowrap=True))
-    except Exception:  # noqa: BLE001
-        body = ""
-    if not body:
-        body = html.escape(code)
-    return _code_lines(body)
+
+def _localize_images(text: str) -> str:
+    """`![](file:///D:/a.png)` → `![](D:/a.png)`：markdown 只认不带 scheme 的路径。
+
+    `file:` 在 markdown-it 眼里是危险链接，那个 `![]()` 整段退回成字面文本——图片那一行
+    就原样露在正文里。代码段里的同样写法是内容不是图片，按 `masked` 的掩码跳过。
+    """
+    if "file://" not in text:
+        return text
+    scan = masked(text)
+    out: list[str] = []
+    last = 0
+    for match in _IMG_FILE_SRC.finditer(scan):
+        out.append(text[last : match.start()])
+        out.append(text[match.start(1) : match.end(1)])
+        out.append(text[match.start(2) : match.end(2)])
+        out.append(")")
+        last = match.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
 def inline(text: str) -> str:
     """一段普通文字的行内渲染（粗体、行内代码、链接、公式）；不含外层段落标签。"""
     if not text.strip():
         return ""
-    protected, holders = _protect_math(text)
+    protected, holders = _protect_math(_localize_images(text))
     try:
         markup = _parser().renderInline(protected)
     except Exception:  # noqa: BLE001
@@ -111,15 +116,31 @@ def inline(text: str) -> str:
 
 
 def _style_tables(markup: str) -> str:
-    """给表格补边框与表头底色：Qt 对裸 <table> 用默认细线，暗色主题下几乎看不出来。"""
-    if "<table>" not in markup:
+    """给表格补边框与表头底色：Qt 对裸 <table> 用默认细线，暗色主题下几乎看不出来。
+
+    `<th>` 长什么样取决于表格有没有写列对齐：不写就是裸 `<th>`，写了就是
+    `<th style="text-align:left">`——照整串换标签名的写法在对齐表上一个都换不到，
+    表头就跟正文一个颜色。所以按标签名匹配、把底色并进已有的 style 里。
+    """
+    if "<table" not in markup:
         return markup
     markup = markup.replace(
         "<table>", "<table border='1' cellspacing='0' cellpadding='6' style='border-color:#3a3f4b;'>"
     )
-    return markup.replace(
-        "<th>", "<th style='color:#cfd6e6;background-color:#242733;'>"
-    )
+    return _TH_TAG.sub(_head_cell_style, markup)
+
+
+_TH_TAG = re.compile(r"<th(\s[^>]*)?>")
+_STYLE_ATTR = re.compile(r"""style=(['"])(.*?)\1""")
+TH_BACKGROUND = "color:#cfd6e6;background-color:#242733;"
+
+
+def _head_cell_style(match: re.Match[str]) -> str:
+    attrs = match.group(1) or ""
+    style = _STYLE_ATTR.search(attrs)
+    if style is None:
+        return f"<th{attrs} style='{TH_BACKGROUND}'>"
+    return f"<th{attrs[: style.start(2)]}{TH_BACKGROUND}{attrs[style.start(2) :]}>"
 
 
 QUOTE_BG = "#2a2433"
@@ -253,7 +274,7 @@ def block(text: str) -> str:
     """整段结构（列表 / 表格 / 代码块 / 标题 / 公式）的渲染。"""
     if not text.strip():
         return ""
-    protected, holders = _protect_math(text)
+    protected, holders = _protect_math(_localize_images(text))
     try:
         markup = _zero_block_margins(
             _style_links(_style_quotes(_style_tables(_unwrap_pre(_parser().render(protected)))))

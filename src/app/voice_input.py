@@ -69,6 +69,7 @@ class VoiceRecorder(QtCore.QObject):
         self._endpoint: Endpoint | None = None
         self._chosen_guid = ""
         self._pcm = bytearray()
+        self._pending = bytearray()
         self._collecting = False
         self._opening = False
         self._lock = threading.Lock()
@@ -84,6 +85,8 @@ class VoiceRecorder(QtCore.QObject):
         self._open_seq = 0
         self._reopening = False
         self._closing = False
+        self._lost_logged = ""
+        self._resume_collect = False
         self._watcher = audio_devices.EndpointWatcher(self._on_os_event)
         if not self._watcher.start():
             # 注册端点通知失败（系统拒绝、被安全软件拦）时事件永远不来：改自己慢轮询设备表，
@@ -278,6 +281,10 @@ class VoiceRecorder(QtCore.QObject):
         self._rate = capture.rate or self._rate
         self._channels = capture.channels or 1
         self._pump.start()
+        if self._resume_collect:
+            # 录音半路换了设备：新流开好了接着攒，别让剩下那半句静默丢掉。
+            self._resume_collect = False
+            self._collecting = True
         logger.info(
             "[录音] %s 就绪（%s · %d Hz / %d 声道）",
             capture.endpoint.name, capture.backend, self._rate, self._channels,
@@ -289,9 +296,10 @@ class VoiceRecorder(QtCore.QObject):
             return
         self._opening = False
         self._capture = None
-        logger.warning("[录音] %s", message)
         if self._gave_up or message == self._last_failure:
+            logger.debug("[录音] %s", message)
             return
+        logger.warning("[录音] %s", message)
         self._last_failure = message
         self.failed.emit(message)
 
@@ -300,6 +308,7 @@ class VoiceRecorder(QtCore.QObject):
         """流稳住了这么久：攒着的断开记录才算真的翻篇。"""
         self._reopen_times.clear()
         self._gave_up = False
+        self._lost_logged = ""
 
 
     def start(self) -> bool:
@@ -309,15 +318,18 @@ class VoiceRecorder(QtCore.QObject):
             return False
         with self._lock:
             self._pcm.clear()
+            self._pending.clear()
         self._collecting = True
         return True
 
     def stop(self) -> bytes | None:
         """停止攒数据，返回这次录到的 PCM（16k 单声道 s16le）。"""
         self._collecting = False
+        self._resume_collect = False
         with self._lock:
-            data = bytes(self._pcm)
+            data = bytes(self._pending) + bytes(self._pcm)
             self._pcm.clear()
+            self._pending.clear()
         seconds = len(data) / max(1, self._rate * self._channels * 2)
         if seconds < MIN_SECONDS:
             logger.info("[录音] 太短：%.2f 秒", seconds)
@@ -326,8 +338,21 @@ class VoiceRecorder(QtCore.QObject):
 
     def cancel(self) -> None:
         self._collecting = False
+        self._resume_collect = False
         with self._lock:
             self._pcm.clear()
+            self._pending.clear()
+
+    @property
+    def collecting(self) -> bool:
+        """是不是正在往缓冲里攒。球的状态被别处改回空闲时，只有这里算数。"""
+        return self._collecting
+
+    @property
+    def has_audio(self) -> bool:
+        with self._lock:
+            frames = len(self._pending) + len(self._pcm)
+        return frames >= int(MIN_SECONDS * self._rate * self._channels * 2)
 
     @QtCore.Slot()
     def _drain(self) -> None:
@@ -359,8 +384,8 @@ class VoiceRecorder(QtCore.QObject):
             if overflow:
                 self._collecting = False
                 logger.info("[录音] 到 %.0f 秒上限，自动停", MAX_SECONDS)
-                self.failed.emit(f"说到 {int(MAX_SECONDS)} 秒上限了，后面的没录上；松手发送或再按住说一段")
-        self.level.emit(_level(chunk))
+                self.failed.emit(f"说到 {int(MAX_SECONDS)} 秒上限了，后面的没录上；松手就发前面这段")
+        self.level.emit(_level(chunk) if self._collecting else 0.0)
 
 
 
@@ -445,12 +470,32 @@ class VoiceRecorder(QtCore.QObject):
             # 等设备回来再说（事件路那边有自己的提示与预算）。
             return
 
+        if self._endpoint is not None and self._endpoint.guid.lower() in alive:
+            self._lost_logged = ""
+            want = self.current()
+            if want is not None and want.guid.lower() != self._endpoint.guid.lower():
+                with self._lock:
+                    if self._pcm:
+                        self._pending.extend(self._pcm)
+                        self._pcm.clear()
+                self._resume_collect = self._collecting
+                self._collecting = False
+                logger.info("[录音] 默认设备换了：%s → %s", self._endpoint.name, want.name)
+                self.reopen()
+                return
+
         if self._endpoint is not None and self._endpoint.guid.lower() not in alive:
             lost_name = self._endpoint.name
+            with self._lock:
+                if self._pcm:
+                    self._pending.extend(self._pcm)
+                    self._pcm.clear()
             if self._collecting:
                 self._collecting = False
-                self.failed.emit(f"「{lost_name}」断开了；已经录到的会照样发出去")
-            logger.info("[录音] 设备没了：%s", self._endpoint.name)
+                self.failed.emit(f"「{lost_name}」断开了，已经录到的松手就发")
+            if self._lost_logged != self._endpoint.guid.lower():
+                self._lost_logged = self._endpoint.guid.lower()
+                logger.info("[录音] 设备没了：%s", self._endpoint.name)
 
             if not from_poll and not self._may_retry(
                 now, "麦克风反复断开，先停一下；插好或重新连上之后再点一下麦克风"
@@ -494,8 +539,8 @@ def _resample(pcm: bytes, src_rate: int, src_channels: int = 1, dst_rate: int = 
     """把设备原生格式的 PCM 换成 16k 单声道 s16le。
 
     比例按实测算，不写死：设备的原生采样率可能是 44.1k、48k、16k 任何一种，声道可能是
-    1 或 2。多声道先平均成单声道，再交给 `speech_stream.Resampler` 变速——整数倍取平均、
-    非整数倍线性插值，那套逻辑项目里已经有了，这里不再写一份。
+    1 或 2。多声道先平均成单声道，再交给 `speech_stream.Resampler` 变速：降采样前先低通抗
+    混叠，所有比例都走同一条路，那套逻辑项目里已经有了，这里不再写一份。
     """
     if not pcm or src_rate <= 0:
         return b""
@@ -514,13 +559,6 @@ def _resample(pcm: bytes, src_rate: int, src_channels: int = 1, dst_rate: int = 
         pcm = pcm[:usable]
     if src_rate == dst_rate:
         return pcm
-    if src_rate % dst_rate == 0:
-        step = src_rate // dst_rate
-        data = np.frombuffer(pcm, dtype="<i2")
-        n = (data.size // step) * step
-        if not n:
-            return b""
-        return np.round(data[:n].reshape(-1, step).mean(axis=1)).astype("<i2").tobytes()
     return Resampler(src_rate, dst_rate).push(pcm)
 
 

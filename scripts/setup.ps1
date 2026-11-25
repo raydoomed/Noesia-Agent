@@ -180,10 +180,10 @@ function Test-Deps {
         # 探针必须导入外壳真实用到的模块：仓库里没有叫 noesia 的包（项目名是 noesia，
         # 但顶层模块是 app / backends / settings），写 import noesia 会永远失败，
         # 于是四个源挨个白跑一遍、最后误报「安装失败」。
-        # 主依赖一个都不能少：pyproject 里声明的 7 个 + 界面，逐个 import 验证。
+        # 主依赖一个都不能少：pyproject 里声明的都 + 界面，逐个 import 验证。
         # 尤其 edge-tts：有的镜像源还没收录它，装漏了 setup 以前照样报成功，
         # 等用户切到 Edge 朗读才发现「没装 edge-tts」。
-        $probe = & $vpy -c "import sys; sys.path.insert(0, 'src'); import app, backends, settings, cli, engine_config_view, PySide6, numpy, yaml, pydantic, httpx, websockets, PIL, edge_tts; print('NOESIA_DEPS_OK')" 2>$null
+        $probe = & $vpy -c "import sys; sys.path.insert(0, 'src'); import app, backends, settings, cli, engine_config_view, PySide6, numpy, scipy, yaml, pydantic, httpx, websockets, PIL, edge_tts; print('NOESIA_DEPS_OK')" 2>$null
     } catch {
         return $false
     }

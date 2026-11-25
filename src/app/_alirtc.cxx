@@ -231,6 +231,16 @@ PyObject* py_join(PyObject*, PyObject* args) {
   return PyLong_FromLong(g_engine->JoinChannel(token, channel, user, name));
 }
 
+PyObject* py_mute_remote_audio(PyObject*, PyObject* arg) {
+  // 打断时本地静音：SDK 的抖动缓冲里还压着已收到的声音，只发 type=7 停不掉它。
+  int on = PyObject_IsTrue(arg);
+  if (g_engine == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "先 create 再静音");
+    return nullptr;
+  }
+  return PyLong_FromLong(g_engine->MuteAllRemoteAudio(on != 0));
+}
+
 PyObject* py_leave(PyObject*, PyObject*) {
   if (g_engine == nullptr) {
     return PyLong_FromLong(-1);
@@ -271,6 +281,7 @@ PyMethodDef kMethods[] = {
     {"frame_count", py_frame_count, METH_NOARGS, "收到的帧数（判断有没有画面）"},
     {"set_audio_callback", py_set_audio_callback, METH_O, "设远端音频回调"},
     {"subscribe_audio", py_subscribe_audio, METH_O, "订阅/取消远端音频（入会前设）"},
+    {"mute_remote_audio", py_mute_remote_audio, METH_O, "打断时静音/恢复远端音频"},
     {"audio_count", py_audio_count, METH_NOARGS, "收到的远端音频帧数"},
     {nullptr, nullptr, 0, nullptr},
 };

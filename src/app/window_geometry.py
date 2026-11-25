@@ -193,6 +193,10 @@ def hit_region(image: QtGui.QImage, size: QtCore.QSize, step: int = 6,
     无边框透明窗的**整块矩形**都会吃鼠标事件，透明像素也吃——把它拖到桌面图标上面之后，
     那一片图标就点不动了（用户实际报的就是这个）。所以按 alpha 抠出她的轮廓当命中区，
     再往外放一格（`step` 像素），边缘仍然抓得到缩放。
+
+    光有轮廓不够：图在边框处本来就是透明的（360×480 下左边缘 x≈0..83 全空），
+    轮廓再外扩一格也够不着，那几段边缘按下去就穿到下面的窗口去了。所以最后按
+    `edges_at` 的判定带把四条边框整条并进来——和「哪里按下去算拖边」严格同一套列数。
     """
     if image is None or image.isNull() or size.width() <= 0 or size.height() <= 0:
         return QtGui.QRegion()
@@ -214,4 +218,12 @@ def hit_region(image: QtGui.QImage, size: QtCore.QSize, step: int = 6,
         region = region.united(QtGui.QRegion(rect))
     for dx, dy in ((step, 0), (-step, 0), (0, step), (0, -step)):
         region = region.united(region.translated(dx, dy))
+    width, height = size.width(), size.height()
+    for band in (
+        QtCore.QRect(0, 0, RESIZE_MARGIN + 1, height),
+        QtCore.QRect(width - RESIZE_MARGIN, 0, RESIZE_MARGIN, height),
+        QtCore.QRect(0, 0, width, RESIZE_MARGIN + 1),
+        QtCore.QRect(0, height - RESIZE_MARGIN, width, RESIZE_MARGIN),
+    ):
+        region = region.united(QtGui.QRegion(band))
     return region

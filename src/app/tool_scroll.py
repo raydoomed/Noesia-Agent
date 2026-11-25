@@ -144,9 +144,10 @@ class ToolScroll(QtWidgets.QTextBrowser):
 
     def fit(self, width: int) -> int:
         """定宽、按内容定高（封顶），返回最终高度。"""
-        text_width = max(1, width - PAD_H * 2 - 2)
-        if self._narrowed:
-            text_width = max(1, text_width - 6)
+        base_width = max(1, width - PAD_H * 2 - 2)
+        if self._narrowed and base_width > self._text_width + 6:
+            self._narrowed = False
+        text_width = max(1, base_width - 6) if self._narrowed else base_width
         if text_width != self._text_width:
             self._text_width = text_width
             self.setFixedWidth(max(1, width))

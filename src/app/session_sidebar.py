@@ -14,15 +14,21 @@ MIN_WIDTH = 132
 MAX_WIDTH = 240
 WIDTH_RATIO = 0.42
 MORE_WIDTH = 16
+VIEW_MIN_WIDTH = 240
+CHROME_WIDTH = 34
 
 
 def sidebar_width(panel_width: int) -> int:
     """The list takes about 42% of the panel; both sides stay readable at any size."""
-    return max(MIN_WIDTH, min(MAX_WIDTH, int(panel_width * WIDTH_RATIO)))
+    return max(MIN_WIDTH, min(MAX_WIDTH, int(panel_width * WIDTH_RATIO),
+                              panel_width - VIEW_MIN_WIDTH - CHROME_WIDTH))
 
 
 def age_label(now: float, ts: float) -> str:
-    delta = max(0.0, float(now) - float(ts or 0))
+    stamp = float(ts or 0)
+    if stamp <= 0:
+        return ""
+    delta = max(0.0, float(now) - stamp)
     if delta < 60:
         return "刚刚"
     if delta < 3600:
@@ -34,6 +40,8 @@ def age_label(now: float, ts: float) -> str:
 
 def day_bucket(now: float, ts: float) -> tuple[str, str]:
     """(key, label) of the calendar divider a session belongs under."""
+    if float(ts or 0) <= 0:
+        return "unknown", "更早"
     day = datetime.date.fromtimestamp(ts)
     today = datetime.date.fromtimestamp(now)
     diff = (today - day).days
@@ -80,9 +88,11 @@ class _Row(QtWidgets.QFrame):
         self._id = str(session.get("id") or session.get("session_id") or "")
         self._full = session_title(session)
         self._pinned = bool(session.get("pinned"))
-        # 压缩过的会话行里 id 是谱系根、session_id 才是能挂上去的那一支。
+        # 压缩过的会话行里 id 是链尾 tip，谱系根另记在 _lineage_root_id。
         self._sid = str(session.get("session_id") or self._id)
-        self._keys = {value for value in (self._id, self._sid, str(session.get("resolved_id") or "")) if value}
+        self._root = str(session.get("_lineage_root_id") or self._id)
+        self._keys = {value for value in (
+            self._id, self._sid, self._root, str(session.get("resolved_id") or "")) if value}
         box = QtWidgets.QHBoxLayout(self)
         box.setContentsMargins(8, 0, 8, 0)
         box.setSpacing(6)
@@ -121,9 +131,9 @@ class _Row(QtWidgets.QFrame):
         menu = QtWidgets.QMenu(self)
         menu.addAction("重命名", lambda: self.action.emit(self._sid, "rename"))
         menu.addAction("取消置顶" if self._pinned else "置顶",
-                       lambda: self.action.emit(self._sid, "unpin" if self._pinned else "pin"))
+                       lambda: self.action.emit(self._root, "unpin" if self._pinned else "pin"))
         menu.addSeparator()
-        menu.addAction("删除", lambda: self.action.emit(self._sid, "delete"))
+        menu.addAction("删除", lambda: self.action.emit(self._root, "delete"))
         menu.exec(at)
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # noqa: N802
@@ -160,7 +170,7 @@ class SessionList(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         self._current = ""
         self._rows: list[dict] = []
-        self._by_id: dict[str, _Row] = {}
+        self._widgets: list[_Row] = []
         head = QtWidgets.QLabel("会话", self)
         head.setObjectName("shead")
         self._head = head
@@ -186,10 +196,14 @@ class SessionList(QtWidgets.QWidget):
         self._rebuild()
 
     def set_sessions(self, rows, current_id: str = "") -> None:
-        self._rows = [row for row in (rows or [])
-                      if isinstance(row, dict) and (row.get("id") or row.get("session_id"))]
+        incoming = [row for row in (rows or [])
+                    if isinstance(row, dict) and (row.get("id") or row.get("session_id"))]
         if current_id:
             self._current = str(current_id)
+        if incoming == self._rows:
+            self._apply_selection()
+            return
+        self._rows = incoming
         self._rebuild()
 
     def current(self) -> str:
@@ -201,23 +215,25 @@ class SessionList(QtWidgets.QWidget):
         if sid == self._current:
             return
         self._current = sid
-        for row in self._by_id.values():
-            row.set_selected(row.is_for(sid))
+        self._apply_selection()
+
+    def _apply_selection(self) -> None:
+        for row in self._widgets:
+            row.set_selected(row.is_for(self._current))
 
     def title_for(self, session_id: str) -> str:
-        row = next((r for r in self._by_id.values() if r.is_for(str(session_id or ""))), None)
+        row = next((r for r in self._widgets if r.is_for(str(session_id or ""))), None)
         return row._full if row is not None else ""
 
     def groups(self) -> list[tuple[str, str, list[dict]]]:
-        """Pinned first, then one block per calendar bucket (engine order kept inside)."""
+        """Pinned first, then one block per calendar bucket (newest first inside)."""
         blocks: list[tuple[str, str, list[dict]]] = []
         pinned = sorted((s for s in self._rows if s.get("pinned")), key=_recency, reverse=True)
         if pinned:
             blocks.append(("pinned", "置顶", pinned))
         now = time.time()
-        for session in self._rows:
-            if session.get("pinned"):
-                continue
+        for session in sorted((s for s in self._rows if not s.get("pinned")),
+                              key=_recency, reverse=True):
             key, label = day_bucket(now, _recency(session))
             if blocks and blocks[-1][0] == key:
                 blocks[-1][2].append(session)
@@ -227,7 +243,7 @@ class SessionList(QtWidgets.QWidget):
 
     def _rebuild(self) -> None:
         keep = self._area.verticalScrollBar().value()
-        self._by_id = {}
+        self._widgets = []
         while self._box.count():
             item = self._box.takeAt(0)
             widget = item.widget() if item is not None else None
@@ -251,7 +267,7 @@ class SessionList(QtWidgets.QWidget):
             self._box.addWidget(divider)
             for session in items:
                 row = _Row(session, now, self._body)
-                self._by_id[row._id] = row
+                self._widgets.append(row)
                 row.set_selected(row.is_for(self._current))
                 row.clicked.connect(self._on_click)
                 row.action.connect(self.session_action.emit)
@@ -261,7 +277,7 @@ class SessionList(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(0, lambda: self._area.verticalScrollBar().setValue(keep))
 
     def _on_click(self, session_id: str) -> None:
-        row = next((r for r in self._by_id.values() if r.is_for(session_id)), None)
+        row = next((r for r in self._widgets if r.is_for(session_id)), None)
         if row is not None and row.is_for(self._current):
             return  # 点的就是当前这场，不用再挂一遍
         if session_id:

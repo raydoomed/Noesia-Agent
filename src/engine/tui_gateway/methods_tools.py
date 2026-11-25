@@ -1308,6 +1308,9 @@ def _(rid, params: dict) -> dict:
         # Paused jobs are excluded by default (reads as deletion in a toggle UI) — forward the flag.
         include_disabled = is_truthy_value(params.get("include_disabled", False))
         result = json.loads(cronjob(action="list", include_disabled=include_disabled))
+        result["running_job_ids"] = sorted(
+            _tools_mod("cron.scheduler").get_running_job_ids(
+                home=_tools_mod("noesia_constants").get_noesia_home()))
         # ``scoped`` proves the profile scope was honored; older gateways omit it and clients
         # keep the safe [bot:<name>] filter.
         if profile := _str_arg(params, "profile"):

@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 import threading
 import time
-from datetime import datetime, timedelta
+import os
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -128,12 +129,39 @@ def _parse_iso(value) -> datetime | None:
         return None
 
 
+def _configured_timezone():
+    name = str(os.environ.get("NOESIA_TIMEZONE") or "").strip()
+    if not name:
+        try:
+            from app.engine_config import read_engine_config
+            from app.env_keys import env_file
+            name = str((read_engine_config(env_file().parent) or {}).get("timezone") or "").strip()
+        except Exception:
+            return None
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
 def _local(moment: datetime) -> datetime:
-    return moment.astimezone() if moment.tzinfo else moment
+    tz = _configured_timezone()
+    if tz is None:
+        return moment.astimezone() if moment.tzinfo else moment
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=tz)
+    return moment.astimezone(tz)
 
 
-def _clock(moment: datetime) -> str:
-    return _local(moment).strftime("%H:%M")
+def _stamp_text(epoch) -> str:
+    try:
+        moment = datetime.fromtimestamp(float(epoch), timezone.utc)
+    except (TypeError, ValueError):
+        return "—"
+    return _local(moment).strftime("%m-%d %H:%M")
 
 
 def _when(value) -> str:
@@ -181,6 +209,18 @@ _WEEKDAY_NAMES = {
     "sunday": "周日",
 }
 _CRON_DOW = {**{str(n): name for n, name in enumerate(("周日", "周一", "周二", "周三", "周四", "周五", "周六"))}, "7": "周日"}
+_DOW_ALIASES = {"sun": "0", "mon": "1", "tue": "2", "wed": "3", "thu": "4", "fri": "5", "sat": "6"}
+
+
+def _dow_text(field: str) -> str:
+    """cron 的星期字段（0-7 / sun / MON-FRI）统一成 `_CRON_DOW` 认的键，认不出原样给。"""
+    text = field.strip().lower()
+    if not text or text in _CRON_DOW:
+        return text
+    if "-" in text:
+        return "-".join(_dow_text(part) for part in text.split("-"))
+    return _DOW_ALIASES.get(text[:3], text)
+
 
 
 def _clock_text(raw: str) -> str:
@@ -197,6 +237,11 @@ def _clock_text(raw: str) -> str:
     elif suffix == "am" and hour == 12:
         hour = 0
     return f"{hour:02d}:{minute:02d}"
+
+
+def _clocks_text(raw: str) -> str:
+    """`9am, 6pm` 这种一天多趟的钟点：逐个翻完用「、」连起来。"""
+    return "、".join(_clock_text(part) for part in raw.split(",") if part.strip())
 
 
 def _schedule_label(text) -> str:
@@ -219,22 +264,44 @@ def _schedule_label(text) -> str:
         return f"一次性 {match.group(1)} {match.group(2)}"
     match = re.fullmatch(r"every\s+day\s+(?:at\s+)?(.+)", raw)
     if match:
-        return f"每天 {_clock_text(match.group(1))}"
+        return f"每天 {_clocks_text(match.group(1))}"
     match = re.fullmatch(r"(?:every\s+)?weekdays?\s+(?:at\s+)?(.+)", raw)
     if match:
-        return f"工作日 {_clock_text(match.group(1))}"
+        return f"工作日 {_clocks_text(match.group(1))}"
     match = re.fullmatch(r"every\s+([a-z]+)\s+(?:at\s+)?(.+)", raw)
     if match and match.group(1) in _WEEKDAY_NAMES:
         return f"每{_WEEKDAY_NAMES[match.group(1)]} {_clock_text(match.group(2))}"
     parts = raw.split()
-    if len(parts) == 5 and all(re.fullmatch(r"[\d*/,-]+", part) for part in parts):
+    if len(parts) == 5 and all(re.fullmatch(r"[0-9A-Za-z*/,+\-]+", part) for part in parts):
         minute, hour, day, month, weekday = parts
-        if minute.isdigit() and hour.isdigit() and day == "*" and month == "*":
+        dow = _dow_text(weekday)
+        step = re.fullmatch(r"\*/(\d+)", minute)
+        if step and hour == day == month == weekday == "*":
+            return f"每 {int(step.group(1))} 分钟"
+        step_hour = re.fullmatch(r"\*/(\d+)", hour)
+        if minute.isdigit() and step_hour and day == month == weekday == "*":
+            every = f"每 {int(step_hour.group(1))} 小时"
+            return every if int(minute) == 0 else f"{every}（{int(minute):02d} 分起）"
+        if minute.isdigit() and hour == "*" and day == month == weekday == "*":
+            return f"每小时 {int(minute):02d} 分"
+        hours = hour.split(",")
+        if (minute.isdigit() and day == month == weekday == "*"
+                and len(hours) > 1 and all(part.isdigit() for part in hours)):
+            return "每天 " + "、".join(f"{int(part):02d}:{int(minute):02d}" for part in hours)
+        if minute.isdigit() and hour.isdigit():
             clock = f"{int(hour):02d}:{int(minute):02d}"
-            if weekday == "*":
-                return f"每天 {clock}"
-            if weekday in _CRON_DOW:
-                return f"每{_CRON_DOW[weekday]} {clock}"
+            if day == "*" and month == "*":
+                if dow == "*":
+                    return f"每天 {clock}"
+                if dow == "1-5":
+                    return f"工作日 {clock}"
+                if dow in _CRON_DOW:
+                    return f"每{_CRON_DOW[dow]} {clock}"
+            if day.isdigit() and month == "*" and dow == "*":
+                return f"每月 {int(day)} 日 {clock}"
+    moment = _parse_iso(raw)
+    if moment is not None and raw[:1].isdigit():
+        return f"一次性 {_local(moment).strftime('%m-%d %H:%M')}"
     return raw
 
 
@@ -267,7 +334,12 @@ def _row_state(job: dict) -> tuple[str, str]:
     state = str(job.get("state") or "").strip()
     if not state:
         state = "disabled" if job.get("enabled") is False else "scheduled"
-    if state == "scheduled" and _overdue(job):
+    kind = str(job.get("schedule_kind") or "")
+    if not kind:
+        sched = job.get("schedule")
+        kind = str(sched.get("kind") or "") if isinstance(sched, dict) else ""
+    one_off = kind == "once"
+    if state == "scheduled" and _overdue(job) and not one_off:
         return "已逾期", "error"
     return STATE_LABELS.get(state, state), state
 
@@ -281,7 +353,7 @@ def _repeat_left(value) -> int | None:
         times, done = value.get("times"), value.get("completed")
         if isinstance(times, int):
             left = times - (done if isinstance(done, int) else 0)
-            return left if left > 0 else None
+            return max(0, left)
     return None
 
 
@@ -325,6 +397,16 @@ def _deliver_text(record: dict | None) -> str:
     return str(record.get("deliver") or "").strip() or "local"
 
 
+ENGINE_ERROR_MAX_CHARS = 300
+
+
+def _engine_error_text(exc: BaseException) -> str:
+    text = str(exc).strip() or type(exc).__name__
+    if len(text) > ENGINE_ERROR_MAX_CHARS:
+        text = text[:ENGINE_ERROR_MAX_CHARS] + "…"
+    return f"历史没取到（引擎原始报错）：{text}"
+
+
 def _transcript_html(rows: list) -> str:
     """历史行 → 只读 HTML：谁说的在前，正文保留换行；工具行画名字和参数预览，失败的带 ✗。"""
     parts = [
@@ -341,9 +423,11 @@ def _transcript_html(rows: list) -> str:
             continue
         if role == "tool":
             who = f"工具 · {row.get('name') or 'tool'}"
-            said = str(row.get("context") or "")
+            said = str(row.get("context") or row.get("content") or "")
             if row.get("ok") is False:
                 who += " ✗"
+            if len(said) > 2000:
+                said = said[:2000] + "…"
         else:
             who = _ROLE_NAMES.get(role, role or "消息")
             said = str(row.get("text") or "")
@@ -377,6 +461,7 @@ class _RunDetailDialog(QtWidgets.QDialog):  # type: ignore[misc]
         _apply_dark_palette(self)
         self.resize(720, 560)
         self.session_id = session_id
+        self._engine = engine
 
         frame = QtWidgets.QFrame(self)
         frame.setObjectName("dialog-card")
@@ -408,21 +493,38 @@ class _RunDetailDialog(QtWidgets.QDialog):  # type: ignore[misc]
         self.transcript.setPlainText("读取中…")
         layout.addWidget(self.transcript, 1)
 
+        self._retry = QtWidgets.QPushButton("重试", frame)
+        self._retry.setObjectName("secondary")
+        self._retry.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self._retry.setVisible(False)
+        self._retry.clicked.connect(self._reload)
+        layout.addWidget(self._retry, 0, QtCore.Qt.AlignmentFlag.AlignLeft)
+
         self.loaded.connect(self.paint)
         threading.Thread(target=self._fetch, args=(engine,), name="cron-run-detail", daemon=True).start()
+
+    def _reload(self) -> None:
+        self._retry.setVisible(False)
+        self.transcript.setPlainText("读取中…")
+        threading.Thread(target=self._fetch, args=(self._engine,), name="cron-run-detail", daemon=True).start()
 
     def _fetch(self, engine) -> None:
         try:
             rows = engine.read_session_messages(self.session_id)
         except Exception as exc:  # noqa: BLE001 — 取不到就把原因写给人看，别让窗口空着
-            self.loaded.emit([], f"历史没取到：{exc}")
+            self.loaded.emit([], _engine_error_text(exc))
             return
         self.loaded.emit(list(rows or []), "")
 
     def paint(self, rows: list, error: str) -> None:
         if error:
-            self.transcript.setHtml(f'<p class="said">{escape(error)}</p>')
+            self._retry.setVisible(True)
+            self.transcript.setHtml(
+                "<style>body { color: #f6dfea; font-size: 12px; }</style>"
+                f'<p style="color: #ff9a9a;">{escape(error)}</p>'
+            )
             return
+        self._retry.setVisible(False)
         self.transcript.setHtml(_transcript_html(list(rows or [])))
 
 
@@ -466,6 +568,8 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
         self._firing: dict[str, tuple[float, float]] = {}  # job_id → (点下去的 monotonic, 墙钟)
         self._status_error_text = ""  # 详情区那句「上次失败：…」，好让它该消失时消失
         self._active_job = ""
+        self._running_ids: set[str] = set()
+        self._deleting = ""
         self._note_serial = 0
         self._poll = QtCore.QTimer(self)
         self._poll.setInterval(RUNS_POLL_MS)
@@ -748,13 +852,21 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
     # ── 引擎回包 ────────────────────────────────────────────────────────────
     def _on_result(self, tag: str, payload: dict) -> None:
         ok = bool(payload.get("ok"))
+        if tag == "cron.remove" and self._deleting:
+            self._deleting = ""
+            self._apply_busy()
         if tag == "cron.list":
             if not ok:
                 self._status.setText(f"加载定时任务失败：{payload.get('message') or ''}")
                 self._status.setStyleSheet(self.NOTE_ERROR)
                 return
             self._jobs = [row for row in (payload.get("jobs") or []) if isinstance(row, dict)]
+            was_running = self._is_running(self._current)
+            self._running_ids = {str(job_id) for job_id in (payload.get("running_job_ids") or []) if job_id}
             self._rebuild_list()
+            record = self._records.get(self._current)
+            if record and self._is_running(self._current) != was_running:
+                self._paint_detail(record)
             return
         if tag == "cron.detail":
             if not ok:
@@ -772,7 +884,10 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             if asked and asked != self._current:
                 # 回的是别的任务的运行记录（切任务时后发先回）：丢掉，别画到当前这条头上。
                 return
-            rows = (payload.get("runs") or []) if ok else []
+            if not ok:
+                self._paint_runs([], error=str(payload.get("message") or "原因未知"))
+                return
+            rows = payload.get("runs") or []
             self._paint_runs(rows)
             # 有活着的运行（比如别处刚点过触发、或这条正在跑）就把这条当「运行中」；
             # 关窗再开时看不到在途的回包，只能靠运行记录里这面旗。
@@ -812,7 +927,14 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             self._apply_busy()
             if job_id == self._current:
                 if not ok:
-                    self._status.setText(f"触发失败：{payload.get('message') or ''}")
+                    message = str(payload.get("message") or "")
+                    if "is completed (terminal)" in message or "is expired" in message:
+                        text = "这条已经跑完，不能再触发。要再跑一次请新建或恢复一条。"
+                    elif "already running" in message or "was claimed by another scheduler" in message:
+                        text = "这条正在运行，等它跑完再试。"
+                    else:
+                        text = f"触发失败：{message}"
+                    self._status.setText(text)
                     self._status.setStyleSheet(self.NOTE_ERROR)
                 else:
                     self._status.setText("定时任务已触发")
@@ -849,6 +971,10 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             self._refresh_detail()
 
     # ── 清单 ────────────────────────────────────────────────────────────────
+    def _is_running(self, job_id: str) -> bool:
+        return bool(job_id) and (
+            job_id in self._firing or job_id in self._running_ids or job_id == self._active_job)
+
     def _rebuild_list(self) -> None:
         needle = self._search.text().strip().lower()
         self._list.blockSignals(True)
@@ -863,7 +989,7 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             job_id = str(job.get("job_id") or job.get("id") or "")
             item.setData(QtCore.Qt.ItemDataRole.UserRole, job_id)
             item.setSizeHint(QtCore.QSize(10, 50))
-            self._list.setItemWidget(item, _JobRow(job, self._list, firing=job_id in self._firing or job_id == self._active_job))
+            self._list.setItemWidget(item, _JobRow(job, self._list, firing=self._is_running(job_id)))
             shown += 1
             if job_id == self._current:
                 item.setSelected(True)
@@ -920,34 +1046,57 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
     def _paint_detail(self, record: dict) -> None:
         self._detail_name.setText(str(record.get("name") or record.get("id") or ""))
         state_text, _ = _row_state({**record, "enabled": record.get("enabled", True)})
-        if self._current and (self._current in self._firing or self._active_job == self._current):
+        if self._is_running(self._current):
             state_text = "运行中"
         bits = [f"状态：{state_text}"]
-        bits.append(f"下次：{_when(record.get('next_run_at'))}")
+        if record.get("state") != "paused" and record.get("enabled") is not False:
+            bits.append(f"下次：{_when(record.get('next_run_at'))}")
         if record.get("last_run_at"):
             bits.append(f"上次：{_when(record.get('last_run_at'))}")
+        status = str(record.get("last_status") or "")
+        if status == "ok":
+            bits.append("上次投递成功")
         self._detail_state.setText("　·　".join(bits))
         schedule = _schedule_text(record)
         left = _repeat_left(record.get("repeat"))
         if left:
             schedule = f"{schedule}（还会跑 {left} 次）" if schedule else f"还会跑 {left} 次"
+        elif left == 0:
+            schedule = f"{schedule}（次数已跑完）" if schedule else "次数已跑完"
         self._detail_schedule.setText(f"排程：{schedule or '—'}")
         prompt_text = str(record.get("prompt") or "")
         if self._detail_prompt.toPlainText() != prompt_text:
             self._detail_prompt.setPlainText(prompt_text)
         paused = record.get("state") == "paused" or record.get("enabled") is False
         self._pause_button.setText("恢复" if paused else "暂停")
-        self._apply_busy()
+        self._apply_busy(str(record.get("state") or ""))
         # 跑完但东西没送到也算失败：last_error 是 agent 报错，投递失败记在 last_delivery_error。
         text = ""
+        tone = self.NOTE_ERROR
         if record.get("last_error"):
             text = f"上次失败：{record.get('last_error')}"
         elif record.get("last_delivery_error"):
-            text = f"上次投递失败：{record.get('last_delivery_error')}"
+            reason = str(record.get("last_delivery_error"))
+            if "skip" in reason.lower():
+                text = f"上次没投递（{reason}）"
+                tone = ""
+            else:
+                text = f"上次投递失败：{reason}"
+        elif status == "delivery_failed":
+            text = "上次投递失败"
+        elif status == "blocked_config":
+            text = "上次未运行：配置有问题"
+        elif status == "error":
+            text = "上次运行失败"
+        elif status == "delivery_queued":
+            text = "上次投递中（还没送出去）"
+            tone = self.NOTE_OK
+        elif status and status != "ok":
+            text = f"上次运行结果：{status}"
         if text:
             self._status_error_text = text
             self._status.setText(text)
-            self._status.setStyleSheet(self.NOTE_ERROR)
+            self._status.setStyleSheet(tone)
         elif self._status_error_text and self._status.text() == self._status_error_text:
             # 上次失败已经过去（后面成功跑过一趟，两个字段都被清空）：这条红字得跟着消失，
             # 不然它会一直挂到面板重开。只清自己写的那句，别的提示照旧留着。
@@ -955,8 +1104,13 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             self._status.setStyleSheet("")
             self._status_error_text = ""
 
-    def _paint_runs(self, runs: list) -> None:
+    def _paint_runs(self, runs: list, error: str = "") -> None:
         self._runs.clear()
+        if error:
+            item = QtWidgets.QListWidgetItem(f"运行记录读取失败：{error}")
+            item.setForeground(QtGui.QColor(255, 138, 138))
+            self._runs.addItem(item)
+            return
         rows = [row for row in runs if isinstance(row, dict)]
         if not rows and self._current not in self._firing:
             item = QtWidgets.QListWidgetItem("尚无运行")
@@ -965,10 +1119,7 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             return
         for run in rows[:12]:
             stamp = run.get("started_at")
-            try:
-                when = time.strftime("%m-%d %H:%M", time.localtime(float(stamp))) if stamp else "—"
-            except (TypeError, ValueError):
-                when = "—"
+            when = _stamp_text(stamp) if stamp else "—"
             title = str(run.get("title") or run.get("session_id") or "一次运行")
             if _run_is_running(run):
                 title = "运行中 · " + title
@@ -977,11 +1128,13 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             if session_id:
                 item = QtWidgets.QListWidgetItem()
                 item.setSizeHint(QtCore.QSize(0, 26))
+                item.setData(QtCore.Qt.ItemDataRole.UserRole, _run_is_running(run))
                 self._runs.addItem(item)
                 self._runs.setItemWidget(item, self._run_row(line, session_id, title))
                 continue
             item = QtWidgets.QListWidgetItem(line)
             item.setForeground(QtGui.QColor(246, 223, 234, 218))
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, _run_is_running(run))
             self._runs.addItem(item)
         # 刚点下「立即触发」那一趟还没落地成运行记录：先替它占一行（照桌面的「排队中的运行」）。
         # 运行记录里出现不早于点击时刻的那一行就算落地；一直不落地，过了 QUEUE_SETTLE_TIMEOUT_S 也撤掉。
@@ -1025,7 +1178,7 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
 
     def _pending_item(self) -> QtWidgets.QListWidgetItem:
         """「排队中的运行」占位行：点了触发但引擎还没把这一趟落成运行记录时用。"""
-        item = QtWidgets.QListWidgetItem(f"{time.strftime('%m-%d %H:%M')}　排队中的运行")
+        item = QtWidgets.QListWidgetItem(f"{_stamp_text(time.time())}　排队中的运行")
         item.setForeground(QtGui.QColor(246, 223, 234, 170))
         return item
 
@@ -1085,21 +1238,30 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
     def _runs_has_active(self) -> bool:
         for index in range(self._runs.count()):
             item = self._runs.item(index)
-            if item is not None and "运行中" in item.text():
+            if item is None:
+                continue
+            if item.data(QtCore.Qt.ItemDataRole.UserRole):
+                return True
+            if "运行中" in item.text():
                 return True
         return False
 
-    def _apply_busy(self) -> None:
+    def _apply_busy(self, state: str = "") -> None:
         """这条在等它自己的触发回包时，四个动作别让人再点第二下；别的任务不受影响。"""
         busy = self._current in self._firing
+        deleting = bool(self._deleting) and self._current == self._deleting
         has_job = bool(self._current)
-        for button in (self._pause_button, self._edit_button, self._delete_button, self._trigger_button):
-            button.setEnabled(has_job and not busy)
+        terminal = state in ("completed", "error")
+        for button in (self._pause_button, self._edit_button, self._delete_button):
+            button.setEnabled(has_job and not busy and not deleting)
+        self._trigger_button.setEnabled(has_job and not busy and not terminal and not deleting)
+        self._trigger_button.setToolTip(
+            "这条已经跑完，要再跑一次请新建或恢复一条" if terminal else "不等排程，现在就跑一次")
         self._trigger_button.setText("触发中…" if busy else "立即触发")
 
     def _delete_current(self) -> None:
         job_id = self._current
-        if not job_id:
+        if not job_id or job_id == self._deleting:
             return
         name = self._row_name(job_id)
         # 用仓库里的置顶确认框：`QMessageBox` 会被置顶的面板压住，看不见却把面板卡在 exec() 里。
@@ -1110,6 +1272,8 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             "删除",
         ):
             return
+        self._deleting = job_id
+        self._apply_busy()
         self._engine.cron_delete(job_id)
 
     def _start_create(self) -> None:
@@ -1143,8 +1307,9 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
         self._save_button.setEnabled(True)
         self._name_edit.setText(str(record.get("name") or ""))
         self._prompt_edit.setPlainText(str(record.get("prompt") or ""))
-        repeat = _repeat_left(record.get("repeat"))
-        self._repeat_edit.setText(str(repeat) if repeat else "")
+        repeat = record.get("repeat")
+        total = repeat.get("times") if isinstance(repeat, dict) else repeat
+        self._repeat_edit.setText(str(total) if isinstance(total, int) and total > 0 else "")
         self._fill_schedule(record)
         self._editor_note.clear()
         self._editor_note.setStyleSheet("")
@@ -1178,20 +1343,22 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
         if kind == "cron" and expr:
             parts = expr.split()
             freq, hour, minute = "custom", 9, 0
-            if len(parts) == 5 and parts[0].isdigit() and parts[1:].count("*") == 4:
+            minute_ok = len(parts) == 5 and parts[0].isdigit()
+            hour_ok = minute_ok and parts[1].isdigit()
+            if parts == ["*/15", "*", "*", "*", "*"]:
+                freq = "every15"
+            elif minute_ok and parts[1:] == ["*", "*", "*", "*"]:
                 freq, minute = "hourly", int(parts[0])
-            elif len(parts) == 5 and parts[2:] == ["*", "*", "*"]:
-                minute, hour = int(parts[0]) if parts[0].isdigit() else 0, int(parts[1]) if parts[1].isdigit() else 9
-                freq = "daily"
-            elif len(parts) == 5 and parts[1:] == ["*", "*", "1-5"]:
-                minute, hour, freq = int(parts[0]), int(parts[1]), "weekdays"
-            elif len(parts) == 5 and parts[2:4] == ["*", "*"] and parts[4].isdigit():
-                minute, hour, freq = int(parts[0]), int(parts[1]), "weekly"
-                index = self._week_box.findData(parts[4])
-                self._week_box.setCurrentIndex(max(0, index))
-            elif len(parts) == 5 and parts[1] == "*" and parts[3] == "*" and parts[4] == "*" and parts[2].isdigit():
-                minute, hour, freq = int(parts[0]), int(parts[1]), "monthly"
+            elif hour_ok and parts[2:] == ["*", "*", "1-5"]:
+                freq, minute, hour = "weekdays", int(parts[0]), int(parts[1])
+            elif hour_ok and parts[2].isdigit() and parts[3:] == ["*", "*"]:
+                freq, minute, hour = "monthly", int(parts[0]), int(parts[1])
                 self._dom_spin.setValue(int(parts[2]))
+            elif hour_ok and parts[2:4] == ["*", "*"] and parts[4] in [key for key, _ in WEEKDAYS]:
+                freq, minute, hour = "weekly", int(parts[0]), int(parts[1])
+                self._week_box.setCurrentIndex(max(0, self._week_box.findData(parts[4])))
+            elif hour_ok and parts[2:] == ["*", "*", "*"]:
+                freq, minute, hour = "daily", int(parts[0]), int(parts[1])
             self._freq_box.setCurrentIndex(max(0, self._freq_box.findData(freq)))
             self._time_edit.setTime(QtCore.QTime(hour % 24, minute % 60))
             self._custom_edit.setText("" if freq != "custom" else expr)

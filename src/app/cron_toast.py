@@ -18,6 +18,7 @@ from app.hover_actions import svg_icon
 MAX_W = 420
 MARGIN = 14
 TOP = 10
+NARROW_W = 300
 SHOW_MS = 220
 HIDE_MS = 180
 STAY_MS = 4000
@@ -106,6 +107,7 @@ class CronToast(QtWidgets.QFrame):
         row.addLayout(body, 1)
         row.addWidget(self._time)
         row.addWidget(close)
+        self._row = row
         self.adjustSize()
 
     # ---- 对外 ----
@@ -169,6 +171,18 @@ class CronToast(QtWidgets.QFrame):
         if host is None:
             return QtCore.QPoint(0, TOP)
         width = min(MAX_W, max(220, host.width() - 2 * MARGIN))
+        self._fit(width)
         self.setFixedWidth(width)
         self.adjustSize()
-        return QtCore.QPoint((host.width() - width) // 2, TOP)
+        holder = self.layout()
+        if holder is not None:
+            holder.activate()
+        return QtCore.QPoint(max(0, (host.width() - width) // 2), TOP)
+
+    def _fit(self, width: int) -> None:
+        """窄的时候把钟点和行距让给任务名：正文只剩几十像素时，连是哪个任务都读不出来。"""
+        narrow = width < NARROW_W
+        self._time.setVisible(not narrow)
+        self._row.setSpacing(6 if narrow else 10)
+        self._row.setContentsMargins(8 if narrow else 12, 8 if narrow else 10,
+                                     6 if narrow else 10, 8 if narrow else 10)

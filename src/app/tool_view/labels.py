@@ -55,6 +55,7 @@ ZH: dict[str, Any] = {
       "resultUnavailable": '结果不可用',
       "resultInterrupted": '已中断',
       "memoryWriteNoted": '已记下记忆写入',
+      "memoryWriteStaged": '记忆写入待批准（/memory pending）',
       "actions": {
         "read": '已读取',
         "reading": '正在读取',
@@ -162,6 +163,7 @@ EN: dict[str, Any] = {
       "resultUnavailable": 'Result unavailable',
       "resultInterrupted": 'Interrupted',
       "memoryWriteNoted": 'Memory write noted',
+      "memoryWriteStaged": 'Memory write awaiting approval (/memory pending)',
       "actions": {
         "read": 'Read',
         "reading": 'Reading',

@@ -27,4 +27,18 @@ def bounded_result(result, is_error):
     if len(text) <= MAX_TOOL_EVENT_CHARS:
         return text
     # ACP reads errors from the result as well as the event flag; keep valid JSON after truncation.
-    return json.dumps({'error' if is_error else 'output': text[:MAX_TOOL_EVENT_CHARS // 2], 'truncated': True})
+    envelope = {'error' if is_error else 'output': text[:MAX_TOOL_EVENT_CHARS // 2], 'truncated': True}
+    # The verdict a viewer reads off the result (terminal's exit code picks the line's status)
+    # survives the cut: dropping it turned a failed long command into a generic "failed".
+    data = result if isinstance(result, dict) else None
+    if data is None:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        data = parsed if isinstance(parsed, dict) else None
+    if data is not None:
+        exit_code = data.get('exit_code')
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            envelope['exit_code'] = exit_code
+    return json.dumps(envelope)

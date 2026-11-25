@@ -127,6 +127,25 @@ def provider_wait_text(text: str) -> str:
     return value if _PROVIDER_WAIT_RE.match(value) else ""
 
 
+MUST_HANDLE_KINDS = frozenset({
+    "approval.request", "approval.settled", "approval.cancelled",
+    "clarify.request", "clarify.settled",
+    "request.cancel", "error", "notice",
+    "notification.show", "notification.clear",
+    "session.replay_gap", "session.appended",
+})
+
+
+def _frame_belongs(kind: str, sid: str, session_ids) -> bool:
+    if not sid:
+        return True
+    if not session_ids:
+        return True
+    if sid in session_ids:
+        return True
+    return kind in MUST_HANDLE_KINDS
+
+
 def _approval_from_event(params: dict, payload: dict) -> dict:
     """把引擎推的 `approval.request` 事件折成审批卡认得的那一份。
 
@@ -422,6 +441,11 @@ class EngineWire(QtCore.QObject):
         self._onboarding_run = ""
         self._retried: set[int] = set()
         self._replay: list[dict] = []
+        self._sessions_lock = threading.Lock()
+        self._sessions_busy = False
+        self._sessions_again = False
+        self._last_seq = 0
+        self._last_epoch = ""
         self._recovering = False
         self._attaching = False
         self._attach_since = 0.0
@@ -597,6 +621,8 @@ class EngineWire(QtCore.QObject):
         # 不然它们会画在刚打开的面板上。
         if switching:
             self._session_ids = {session_id}
+            self._last_seq = 0
+            self._last_epoch = ""
         self.reasoning_pending.emit(True)
         rid = self._call("session.resume", {"session_id": session_id, "source": SESSION_SOURCE,
                                             "omit_messages": True, "defer_history": True},
@@ -847,6 +873,11 @@ class EngineWire(QtCore.QObject):
         base = str(getattr(self._link, "api_origin", "") or "")
         if not base:
             return
+        with self._sessions_lock:
+            if self._sessions_busy:
+                self._sessions_again = True
+                return
+            self._sessions_busy = True
         threading.Thread(target=self._fetch_sessions_job, args=(base, int(limit)),
                          name="session-list", daemon=True).start()
 
@@ -855,12 +886,18 @@ class EngineWire(QtCore.QObject):
         cap = max(1, min(int(limit), 100))
         url = (f"{base}/api/sessions?limit={cap}&order=recent&archived=exclude"
                f"&exclude_sources=cron,subagent")
-        try:
-            payload = self._rest_json(url, timeout=15)
-        except Exception as exc:  # noqa: BLE001 — 取不到就当没有清单，界面保持原样
-            logger.warning("[会话] 左栏清单没取到：%s", exc)
-            return
-        self.sessions_panel.emit(chat_sessions((payload or {}).get("sessions")))
+        while True:
+            try:
+                payload = self._rest_json(url, timeout=15)
+            except Exception as exc:  # noqa: BLE001 — 取不到就当没有清单，界面保持原样
+                logger.warning("[会话] 左栏清单没取到：%s", exc)
+            else:
+                self.sessions_panel.emit(chat_sessions((payload or {}).get("sessions")))
+            with self._sessions_lock:
+                if not self._sessions_again:
+                    self._sessions_busy = False
+                    return
+                self._sessions_again = False
 
     def rename_session(self, session_id: str, title: str) -> None:
         self._session_mutation(session_id, "PATCH", {"title": str(title or "").strip()})
@@ -1080,9 +1117,10 @@ class EngineWire(QtCore.QObject):
         于是转头教用户手动执行。
         """
         prompt_id = str(prompt_id or "")
-        if not prompt_id or not self._session_id:
-            return
         event_ask = self._event_approvals.get(prompt_id)
+        sid = str((event_ask or {}).get("session_id") or "") or self._session_id
+        if not prompt_id or not sid:
+            return
         if event_ask is None:  # 没收过这张卡，或已经答过 / 被引擎收走：再点也不发帧
             return
         self._event_approvals[prompt_id] = None
@@ -1090,7 +1128,7 @@ class EngineWire(QtCore.QObject):
         if not isinstance(gen, int) or gen < 0:
             gen = int(self._generation or 0)
         self._call("approval.respond", {
-            "session_id": self._session_id,
+            "session_id": sid,
             "execution_generation": gen,
             "prompt_id": prompt_id,
             "choice": str(choice or "deny"),
@@ -1434,9 +1472,10 @@ class EngineWire(QtCore.QObject):
         if not self._session_id or not self.is_running():
             return
         self._harvest_at = time.monotonic()
-        self._call("session.events.since",
-                   {"session_id": self._session_id, "last_seen": 0},
-                   tag="session.events.since")
+        params = {"session_id": self._session_id, "last_sequence": self._last_seq}
+        if self._last_epoch:
+            params["replay_epoch"] = self._last_epoch
+        self._call("session.events.since", params, tag="session.events.since")
 
     def _ensure_session(self) -> None:
         """会话没好就去起一场：有存储 id 先续上；已经在起（或正在恢复）就不再发第二次。
@@ -1552,14 +1591,15 @@ class EngineWire(QtCore.QObject):
             event_ask = self._event_clarifies[request_id]
             if event_ask is None:  # 已答过，或引擎已经收走：再点也不回票
                 return
-            if not self._session_id:
+            sid = str(event_ask.get("session_id") or "") or self._session_id
+            if not sid:
                 return
             self._event_clarifies[request_id] = None
             gen = event_ask.get("generation")
             if not isinstance(gen, int) or gen < 0:
                 gen = int(self._generation or 0)
             self._call("clarify.respond", {
-                "session_id": self._session_id,
+                "session_id": sid,
                 "execution_generation": gen,
                 "prompt_id": request_id,
                 "answer": "" if answer is None else str(answer),
@@ -1822,6 +1862,31 @@ class EngineWire(QtCore.QObject):
                 if isinstance(row, dict) and row.get("method"):
                     self._on_server_request({"id": row.get("id"), "method": row.get("method"),
                                              "params": dict(row.get("params") or {})})
+            for row in (result.get("events") or []):
+                if not isinstance(row, dict):
+                    continue
+                if "params" in row:
+                    inner = row.get("params")
+                    if isinstance(inner, dict):
+                        self._on_event(inner)
+                    continue
+                if "method" in row:
+                    continue
+                self._on_event(row)
+            epoch_value = result.get("replay_epoch") or result.get("epoch")
+            if isinstance(epoch_value, str) and epoch_value:
+                self._last_epoch = epoch_value
+            had_cursor = self._last_seq > 0
+            latest = result.get("last_sequence", result.get("latest_seq"))
+            if isinstance(latest, int) and not isinstance(latest, bool) and latest > self._last_seq:
+                self._last_seq = latest
+            if result.get("truncated") or result.get("snapshot_required"):
+                # 缓存已经滚过去：缺的那一段补不回来了。水位推到最新，既别每次重连都要一遍同一段，
+                # 也别从头回放——那会把屏上已有的字再画一遍。手里本来就有水位的，才说明真丢了东西。
+                logger.warning("回放缺口：断开期间的记录补不回来了（truncated=%s snapshot_required=%s）",
+                               bool(result.get("truncated")), bool(result.get("snapshot_required")))
+                if had_cursor:
+                    self.notice.emit("断开期间的正文有一段没补回来（引擎的回放缓存已经滚过去了）")
             return True
         if tag == "onboarding.start":
             self._onboarding_run = str(result.get("run_id") or "")
@@ -2182,16 +2247,28 @@ class EngineWire(QtCore.QObject):
     def _on_event(self, params: dict) -> None:
         kind = params.get("type") or ""
         sid = str(params.get("session_id") or "")
-        if sid and self._session_ids and sid not in self._session_ids:
-            # 投递回执的通知卡设计上就跟当前开着哪场无关（只弹卡、不进正文），别把它拦掉。
-            if kind != "session.appended":
-                logger.info("丢帧 %s sid=%s 当前=%s", kind, sid, self._session_id)
-                return
+        if not _frame_belongs(kind, sid, self._session_ids):
+            logger.debug("丢帧 %s sid=%s 当前=%s", kind, sid, self._session_id)
+            return
+        seq = params.get("seq")
+        same = (not sid) or (sid == self._session_id)
+        if same and type(seq) is int and seq > 0:
+            self._last_seq = seq
+        epoch = params.get("replay_epoch")
+        if same and isinstance(epoch, str):
+            self._last_epoch = epoch
         payload = params.get("payload") or {}
         for holder in (params, payload):
             gen = holder.get("execution_generation") if isinstance(holder, dict) else None
             if isinstance(gen, int):
                 self._generation = gen
+        if kind == "session.replay_gap" and same:
+            # 这个 peer 的积压溢出，中间几帧没写过来：立刻按手里已有的水位数要一次，
+            # 缓存还留着就能原样补回来。
+            epoch_value = payload.get("replay_epoch")
+            if isinstance(epoch_value, str) and epoch_value:
+                self._last_epoch = epoch_value
+            self._reconcile_open()
         if kind == "gateway.ready":
             self.ready.emit(payload)
             # 一问一答地排队：帧是并发派发的，一次连发两条（capabilities + 开场问）会赛跑——
@@ -2267,7 +2344,8 @@ class EngineWire(QtCore.QObject):
             # 不是 srq 服务端请求：只认 `approval.respond` 回票，帧 id 那条路在这版引擎上不会来。
             ask = _approval_from_event(params, payload)
             if ask["prompt_id"]:
-                self._event_approvals[ask["prompt_id"]] = {"generation": ask["execution_generation"]}
+                self._event_approvals[ask["prompt_id"]] = {
+                    "generation": ask["execution_generation"], "session_id": ask["session_id"]}
             self.approval.emit(ask)
         elif kind == "approval.settled":
             prompt_id = str(payload.get("prompt_id") or "")
@@ -2277,7 +2355,8 @@ class EngineWire(QtCore.QObject):
         elif kind == "clarify.request":
             ask = _clarify_from_event(params, payload)
             if ask["prompt_id"]:
-                self._event_clarifies[ask["prompt_id"]] = {"generation": ask["execution_generation"]}
+                self._event_clarifies[ask["prompt_id"]] = {
+                    "generation": ask["execution_generation"], "session_id": ask["session_id"]}
             self.clarify.emit(ask)
         elif kind == "clarify.settled":
             prompt_id = str(payload.get("prompt_id") or "")

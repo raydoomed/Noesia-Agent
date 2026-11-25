@@ -124,6 +124,8 @@ class Folds:
         self._items: dict[int, Fold] = {}
         self._seq = 0
         self._uid = 0
+        self._fit_anchor = -1
+        self._grown = 0.0
 
 
     def get(self, key: int) -> Fold | None:
@@ -382,6 +384,7 @@ class Folds:
         给了 `window`（字符位区间）就只量落在里面的：几百个工具框每个都要重排一遍，
         窗口每动一格全来一次，拉伸就卡在这上面。没量的记下 `needs_fit`，滚到时补。
         """
+        self._begin_fit(window)
         for fold in self._items.values():
             if fold.scroll is None:
                 continue
@@ -390,6 +393,7 @@ class Folds:
                 continue
             fold.needs_fit = False
             self._sync_slot(fold)
+        self._end_fit()
 
     def in_window(self, fold: Fold, window: tuple[int, int]) -> bool:
         slot = fold.slot
@@ -399,6 +403,7 @@ class Folds:
 
     def fit_window(self, window: tuple[int, int]) -> None:
         """滚进来才发现宽度变过的那些，就地量一次。"""
+        self._begin_fit(window)
         for fold in self._items.values():
             if fold.scroll is None or not fold.needs_fit:
                 continue
@@ -406,6 +411,51 @@ class Folds:
                 continue
             fold.needs_fit = False
             self._sync_slot(fold)
+        self._end_fit()
+
+    def _begin_fit(self, window: tuple[int, int] | None = None) -> None:
+        """开始补量：记下视口顶那一块的字符位，量出来的高矮差按它分「眼里这段之前/之后」。
+
+        判位置用字符位，不用 `blockBoundingRect`：这里正要改的块还没排过版，量出来是空矩形，
+        拿它比就把「屏下的卡」也当成「视口顶以上」，滚一下反而被补着多滚一段。
+        """
+        view = self._view()
+        self._fit_anchor = -1
+        if window is not None:
+            self._fit_anchor = window[0]
+        elif isinstance(view, QtWidgets.QTextEdit):
+            self._fit_anchor = view.cursorForPosition(QtCore.QPoint(1, 1)).position()
+        self._grown = 0.0
+
+    def _end_fit(self) -> None:
+        """补量完一次把滚动值补回去：视口顶以上长高多少就往下挪多少，一次改完补一次。
+
+        不补的话，滚过去才量到的卡会突然从 166px 长到 224px，视口里的字成段往下跳。
+        补的过程本身会触发一次滚动，那时已经没有待量的了，差值是 0。
+        """
+        view = self._view()
+        grown = self._grown
+        self._fit_anchor = -1
+        self._grown = 0.0
+        if view is None or not grown:
+            return
+        bar = view.verticalScrollBar()
+        bar.setValue(int(round(bar.value() + grown)))
+
+    def _count_growth(self, block: QtGui.QTextBlock, height: float) -> None:
+        """这一格的高矮变多少记进本轮的账里；只算视口顶那块和它之前（那才让眼前的字跳）。"""
+        if self._fit_anchor < 0:
+            return
+        if block.position() > self._fit_anchor:
+            return
+        self._grown += height - float(block.blockFormat().lineHeight())
+
+    def _view(self) -> QtWidgets.QAbstractScrollArea | None:
+        """装着这份文档的那个滚动区：补滚动值得落在它上面（`_host` 只是它的视口）。"""
+        widget = self._host.parentWidget() if self._host is not None else None
+        while widget is not None and not isinstance(widget, QtWidgets.QAbstractScrollArea):
+            widget = widget.parentWidget()
+        return widget
 
     def _sync_slot(self, fold: Fold) -> None:
         """让正文里那块空位和控件一样高——版面按空位算，滚到它时才对得上。"""
@@ -435,6 +485,7 @@ class Folds:
         fmt.setTopMargin(6)
         fmt.setBottomMargin(0)
         fmt.setLineHeight(height, QtGui.QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        self._count_growth(block, height)
         cursor.setBlockFormat(fmt)
         block = self._doc.findBlock(cursor.block().position())
         self._dress(fold, block)

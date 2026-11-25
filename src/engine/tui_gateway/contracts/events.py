@@ -365,6 +365,8 @@ class ToolCompletePayload(Payload):
     name: str
     args: dict[str, JsonValue] | None = None  # mirrored child rows / room relays omit it
     duration_s: float | None = None
+    # The gateway's tool.complete always carries the executor's failure verdict; the TUI's does not.
+    is_error: bool | None = None
     result: JsonValue = None
     summary: str | None = None
     result_text: str | None = None

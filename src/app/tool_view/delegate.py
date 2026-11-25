@@ -127,7 +127,7 @@ def rows(args: Any, result: Any) -> list[dict]:
     for index, goal in enumerate(titles):
         entry = finished[index] if index < len(finished) else None
         status = _text(entry.get("status")) if entry else idle_status
-        summary = _text(entry.get("summary")) if entry else ""
+        summary = (_text(entry.get("summary")) or _text(entry.get("error"))) if entry else ""
         out.append(
             {
                 "index": index,
@@ -236,7 +236,7 @@ def apply_event(items: list[dict], payload: Any) -> list[dict]:
         seconds = _number(record.get("duration_seconds"))
         if seconds is not None:
             target["seconds"] = seconds
-        summary = _compact(record.get("summary"), SUMMARY_MAX)
+        summary = _compact(record.get("summary") or record.get("error"), SUMMARY_MAX)
         if summary:
             target["summary"] = summary
             target["activity"] = summary
@@ -295,12 +295,14 @@ def card_view(view, part):
     error = _result_error(part.result)
     if part.is_error or error:
         lines.append(f"✗ 派发失败：{_compact(error, SUMMARY_MAX) or '引擎没有给出原因'}")
+    detail = "\n".join(lines)
     return replace(
         view,
         title=title(part.args, part.result, is_error=bool(part.is_error)),
         subtitle="",
-        detail="\n".join(lines),
+        detail=detail,
         detail_label="",
+        foldable=bool(detail),
         stdout=None,
         stderr=None,
         status="error" if (part.is_error or any(item["state"] == "failed" for item in items)) else "success",

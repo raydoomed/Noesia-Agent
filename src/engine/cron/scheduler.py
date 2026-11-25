@@ -671,7 +671,7 @@ class _CombinedCancelEvent:
             event.set()
 
 
-def get_running_job_ids() -> frozenset[str]:
+def get_running_job_ids(home: Optional[Path | str] = None) -> frozenset[str]:
     """Thread-safe snapshot of executing job IDs (dispatch until ``_process_job`` returns). Read by
     the gateway shutdown drain, otherwise blind to cron work (runs outside ``_running_agents``).
 
@@ -679,8 +679,10 @@ def get_running_job_ids() -> frozenset[str]:
     in-flight chat sessions via ``_running_agents`` — cron jobs run through their own thread pool here,
     entirely outside that dict, so without this the drain is structurally blind to them (#60432).
     """
+    home_key = noesia_home_key(home) if home is not None else None
     with _running_lock:
-        return frozenset(key[1] for key in _running_job_ids | _running_fire_owners.keys())
+        keys = _running_job_ids | _running_fire_owners.keys()
+        return frozenset(key[1] for key in keys if home_key is None or key[0] == home_key)
 
 
 def get_running_job_details() -> list[dict]:

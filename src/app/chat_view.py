@@ -30,9 +30,11 @@ RAIL_DOT_EDGE = QtGui.QColor(255, 255, 255, 41)
 RAIL_DOT = QtGui.QColor(42, 36, 54)
 #: 用户自己说的那句：白点。助手那条用 RAIL_DOT，深得几乎看不见，靠这个把两者分开。
 RAIL_DOT_YOU = QtGui.QColor(255, 255, 255, 236)
-RAIL_TIME = QtGui.QColor(68, 61, 80)
+RAIL_TIME = QtGui.QColor(210, 205, 220)
 RAIL_NOW = QtGui.QColor(255, 215, 230)
 RAIL_NOW_GLOW = QtGui.QColor(255, 215, 230, 33)
+#: 时间字的底衬：窗口透明度把背景从白拉到黑，字色固定就总有一档糊在上面，垫一块暗底才稳。
+RAIL_TIME_BG = QtGui.QColor(0, 0, 0, 170)
 
 
 class ChatView(QtWidgets.QTextBrowser):
@@ -227,6 +229,7 @@ class RailStrip(QtWidgets.QWidget):
         font.setPixelSize(9)
         font.setLetterSpacing(QtGui.QFont.SpacingType.AbsoluteSpacing, 0.4)
         painter.setFont(font)
+        metrics = QtGui.QFontMetricsF(font)
         for top, _height, label, kind in marks:
             dot = QtCore.QPointF(line_x, top + 8)
             if kind == "now":
@@ -246,9 +249,12 @@ class RailStrip(QtWidgets.QWidget):
                 painter.drawEllipse(dot, 3.5, 3.5)
             if not label:
                 continue
+            text_rect = QtCore.QRectF(0, top, line_x - 9, 16)
+            flags = int(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            laid = metrics.boundingRect(text_rect, flags, label)
+            ink = metrics.tightBoundingRect(label).translated(laid.left(), laid.top() + metrics.ascent())
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(RAIL_TIME_BG)
+            painter.drawRoundedRect(ink.adjusted(-1, -1, 1, 1), 2, 2)
             painter.setPen(RAIL_NOW if kind == "now" else RAIL_TIME)
-            painter.drawText(
-                QtCore.QRectF(0, top, line_x - 9, 16),
-                int(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter),
-                label,
-            )
+            painter.drawText(text_rect, flags, label)

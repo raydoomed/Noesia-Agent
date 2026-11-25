@@ -492,6 +492,8 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
         "pinned": bool(str(job.get("model") or "").strip()),
         "base_url": job.get("base_url"),
         "schedule": job.get("schedule_display") or "?",
+        "schedule_kind": (str(job["schedule"].get("kind") or "")
+                          if isinstance(job.get("schedule"), dict) else ""),
         "repeat": _repeat_display(job),
         "deliver": job.get("deliver", "local"),
         "next_run_at": job.get("next_run_at"),

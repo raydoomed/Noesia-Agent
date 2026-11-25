@@ -38,13 +38,11 @@ from app.tool_view.fmt import (
 )
 from app.tool_view.targets import find_first_url, hostname_of
 from app.tool_view.helpers import (
-    CONNECTION_CARD_KEY,
     capitalize,
     envelope_error_text,
     extract_tool_error_message,
     first_string_field,
     format_tool_result_summary,
-    is_card_tool,
     is_file_edit_tool,
     is_file_media_path,
     is_silent_tool,
@@ -56,11 +54,10 @@ from app.tool_view.helpers import (
     tool_result_record,
 )
 
+from app.tool_view.diffview import ADD, DEL, diff_rows
 from app.tool_view.skill_activity import skill_activity_title as _skill_activity_title
 
 __all__ = [
-    "CONNECTION_CARD_KEY",
-    "is_card_tool",
     "is_file_edit_tool",
     "is_silent_tool",
     "build_tool_view",
@@ -79,22 +76,23 @@ def _round_half_up(value: float) -> int:
     return int(math.floor(value + 0.5))
 
 
+def _exit_code(record: Mapping[str, Any]) -> int | float | None:
+    """`number_value` 把缺失当成 0（JS `Number(null)`），这里缺失就是缺失。"""
+    raw = record.get("exit_code")
+
+    return None if raw is None else number_value(raw)
 
 
 # ---- countDiffLineStats ----
 
 
 def count_diff_line_stats(diff: str) -> dict[str, int]:
-    added = 0
-    removed = 0
+    rows = diff_rows(diff)
 
-    for line in diff.split("\n"):
-        if line.startswith("+") and not line.startswith("+++"):
-            added += 1
-        elif line.startswith("-") and not line.startswith("---"):
-            removed += 1
-
-    return {"added": added, "removed": removed}
+    return {
+        "added": sum(1 for kind, _ in rows if kind == ADD),
+        "removed": sum(1 for kind, _ in rows if kind == DEL),
+    }
 
 
 # ---- fileEditPath ----
@@ -204,12 +202,35 @@ TOOL_META: dict[str, ToolMetaSpec] = {
     "browser_take_screenshot": ToolMetaSpec(icon="file-media", tone="browser"),
     "browser_type": ToolMetaSpec(icon="globe", tone="browser"),
     "browser_vault": ToolMetaSpec(icon="globe", tone="browser"),
+    "browser_back": ToolMetaSpec(icon="globe", tone="browser"),
+    "browser_console": ToolMetaSpec(icon="terminal", tone="browser"),
+    "browser_get_images": ToolMetaSpec(icon="file-media", tone="browser"),
+    "browser_press": ToolMetaSpec(icon="globe", tone="browser"),
+    "browser_scroll": ToolMetaSpec(icon="globe", tone="browser"),
+    "browser_vision": ToolMetaSpec(icon="eye", tone="browser"),
     "clarify": ToolMetaSpec(icon="question", tone="agent"),
     "cronjob": ToolMetaSpec(icon="watch", tone="agent"),
     "cronjob_manage": ToolMetaSpec(icon="watch", tone="agent"),
+    "discord": ToolMetaSpec(icon="question", tone="web"),
+    "discord_admin": ToolMetaSpec(icon="tools", tone="agent"),
     "edit_file": ToolMetaSpec(icon="edit", tone="file"),
     "execute_code": ToolMetaSpec(icon="terminal", tone="terminal"),
     "image_generate": ToolMetaSpec(icon="file-media", tone="image"),
+    "kanban_attach": ToolMetaSpec(icon="file-media", tone="file"),
+    "kanban_attach_url": ToolMetaSpec(icon="globe", tone="file"),
+    "kanban_attachments": ToolMetaSpec(icon="files", tone="file"),
+    "kanban_block": ToolMetaSpec(icon="tools", tone="agent"),
+    "kanban_comment": ToolMetaSpec(icon="edit", tone="file"),
+    "kanban_complete": ToolMetaSpec(icon="tools", tone="agent"),
+    "kanban_create": ToolMetaSpec(icon="tools", tone="agent"),
+    "kanban_heartbeat": ToolMetaSpec(icon="watch", tone="agent"),
+    "kanban_link": ToolMetaSpec(icon="tools", tone="agent"),
+    "kanban_list": ToolMetaSpec(icon="files", tone="file"),
+    "kanban_request_changes": ToolMetaSpec(icon="edit", tone="file"),
+    "kanban_request_review": ToolMetaSpec(icon="eye", tone="agent"),
+    "kanban_schedule": ToolMetaSpec(icon="watch", tone="agent"),
+    "kanban_show": ToolMetaSpec(icon="file", tone="file"),
+    "kanban_unblock": ToolMetaSpec(icon="tools", tone="agent"),
     "list_files": ToolMetaSpec(icon="files", tone="file"),
     "memory": ToolMetaSpec(icon="brain", tone="agent"),
     "message_agent": ToolMetaSpec(icon="brain", tone="agent"),
@@ -230,6 +251,8 @@ TOOL_META: dict[str, ToolMetaSpec] = {
     "web_extract": ToolMetaSpec(icon="globe", tone="web"),
     "web_search": ToolMetaSpec(icon="search", tone="web"),
     "write_file": ToolMetaSpec(icon="edit", tone="file"),
+    "xai_video_edit": ToolMetaSpec(icon="file-media", tone="image"),
+    "xai_video_extend": ToolMetaSpec(icon="file-media", tone="image"),
     "annotate_preview": ToolMetaSpec(icon="edit", tone="file"),
     "close_terminal": ToolMetaSpec(icon="terminal", tone="terminal"),
     "computer_use": ToolMetaSpec(icon="tools", tone="agent"),
@@ -264,6 +287,15 @@ TOOL_META: dict[str, ToolMetaSpec] = {
     "yb_search_sticker": ToolMetaSpec(icon="file-media", tone="image"),
     "yb_send_dm": ToolMetaSpec(icon="globe", tone="web"),
     "yb_send_sticker": ToolMetaSpec(icon="file-media", tone="image"),
+    "send_message": ToolMetaSpec(icon="globe", tone="web"),
+    "mcp_filesystem_read_file": ToolMetaSpec(icon="file", tone="file"),
+    "mcp_filesystem_read_text_file": ToolMetaSpec(icon="file", tone="file"),
+    "mcp_filesystem_read_multiple_files": ToolMetaSpec(icon="files", tone="file"),
+    "mcp_filesystem_list_directory": ToolMetaSpec(icon="files", tone="file"),
+    "mcp_filesystem_list_directory_with_sizes": ToolMetaSpec(icon="files", tone="file"),
+    "mcp_filesystem_directory_tree": ToolMetaSpec(icon="files", tone="file"),
+    "mcp_filesystem_get_file_info": ToolMetaSpec(icon="file", tone="file"),
+    "mcp_filesystem_search_files": ToolMetaSpec(icon="search", tone="file"),
 }
 
 
@@ -357,7 +389,7 @@ COUNT_FIELD_KEYS = (
     "steps",
 )
 
-COUNT_ARRAY_KEYS = "results", "items", "matches", "files", "documents", "sources", "rows"
+COUNT_ARRAY_KEYS = ("results", "items", "matches", "files", "documents", "sources", "rows", "todos", "tasks")
 
 COUNT_EXCLUDED_KEYS = {"duration_s", "exit_code", "status_code"}
 
@@ -397,6 +429,8 @@ COUNT_NOUN_BY_ARRAY: dict[str, str] = {
     "results": "result",
     "rows": "row",
     "sources": "source",
+    "tasks": "task",
+    "todos": "todo",
 }
 
 DEFAULT_COUNT_NOUN_BY_TOOL: dict[str, str] = {
@@ -456,8 +490,19 @@ def pluralize_noun(noun: str, count: int) -> str:
     return f"{noun}s"
 
 
+def count_text(count: int, noun: str) -> str:
+    """语言表里有这个名词就走表（中文带量词），没有才回落到英文复数。"""
+    key = f"assistant.tool.counts.{noun}"
+    label = tr(key, count)
+
+    if label != key:
+        return label
+
+    return tr("assistant.tool.counts.other", count, f"{count} {pluralize_noun(noun, count)}")
+
+
 def format_count_label(metric: CountMetric) -> str:
-    return f"{metric.count} {pluralize_noun(metric.noun, metric.count)}"
+    return count_text(metric.count, metric.noun)
 
 
 def count_metric(count: int, noun: str) -> CountMetric:
@@ -642,16 +687,16 @@ def summarize_browser_snapshot(snapshot: str) -> str:
 
     stats = " · ".join(
         [
-            f"{count(BROWSER_BUTTON_RE)} buttons",
-            f"{count(BROWSER_LINK_RE)} links",
-            f"{count(BROWSER_INPUT_RE)} inputs",
+            count_text(count(BROWSER_BUTTON_RE), "button"),
+            count_text(count(BROWSER_LINK_RE), "link"),
+            count_text(count(BROWSER_INPUT_RE), "input"),
         ]
     )
 
     labels = [match.group(1).strip() for match in BROWSER_CONTROL_RE.finditer(snapshot)]
     labels = [label for label in labels if label][:4]
 
-    return f"{stats}\nTop controls: {', '.join(labels)}" if labels else stats
+    return f"{stats}\n{tr('assistant.tool.details.topControls', ', '.join(labels))}" if labels else stats
 
 
 RESULT_ITEM_KEYS = (
@@ -719,34 +764,67 @@ def extract_search_results(result: Any, limit: int = 6) -> list[SearchResultRow]
 # ---- toolErrorText ----
 
 
+_PLAIN_FAILURE_RE = re.compile(
+    r'"(?:error|failed)"(?!\s*:\s*(?:null|false|0|""|\[\]|\{\})\s*(?:[,}\]]|$))', re.IGNORECASE | re.ASCII
+)
+
+
+def string_failure_text(value: Any) -> str:
+    """非 JSON 的字符串结果自己说失败了（`Error executing tool …`）：引擎的 `has_failure_marker`
+    判据，`is_error` 缺省的旧链路上也能把这类结果显示成失败。"""
+    if not isinstance(value, str):
+        return ""
+
+    head = value[:600]
+    marked = value.startswith("Error") or any(m.start() < 500 for m in _PLAIN_FAILURE_RE.finditer(head))
+
+    return compact_preview(value, 180) if marked else ""
+
+
 def tool_error_text(part: ToolPart, result: dict[str, Any]) -> str:
     extracted_error = extract_tool_error_message(part.result)
+
+    if part.is_error and part.tool_name == "terminal":
+        exit_code = _exit_code(result)
+
+        if exit_code is not None:
+            return tr("assistant.tool.errors.commandExitCode", _num(exit_code))
+
+        return (
+            extracted_error
+            or envelope_error_text(part.tool_result_metadata)
+            or tr("assistant.tool.errors.generic")
+        )
 
     if part.is_error:
         return (
             extracted_error
             or envelope_error_text(part.tool_result_metadata)
             or (part.result.strip() if isinstance(part.result, str) and part.result.strip() else "")
-            or "Tool returned an error."
+            or tr("assistant.tool.errors.generic")
         )
 
     if extracted_error:
         return extracted_error
 
     if result.get("success") is False or result.get("ok") is False:
-        return first_string_field(result, ["message", "reason", "detail"]) or "Tool returned success=false."
+        return first_string_field(result, ["message", "reason", "detail"]) or tr(
+            "assistant.tool.errors.successFalse"
+        )
 
     status = result.get("status")
 
     if isinstance(status, str) and re.fullmatch(r"(error|failed|failure|fatal|exception)", status.strip(), re.I | re.A):
-        return first_string_field(result, ["message", "reason", "detail"]) or f'Tool returned status "{status}".'
+        return first_string_field(result, ["message", "reason", "detail"]) or tr(
+            "assistant.tool.errors.statusFailed", status
+        )
 
-    exit_code = number_value(result.get("exit_code"))
+    exit_code = _exit_code(result)
 
     if exit_code is not None and exit_code != 0:
-        return f"Command failed with exit code {_num(exit_code)}."
+        return tr("assistant.tool.errors.commandExitCode", _num(exit_code))
 
-    return ""
+    return string_failure_text(part.result)
 
 
 # ---- toolStatus ----
@@ -759,6 +837,15 @@ def tool_status(part: ToolPart, result_record: dict[str, Any]) -> ToolStatus:
     if part.result is None and not part.is_error:
         return "notice" if part.interrupted else "warning"
 
+    if part.tool_name == "terminal":
+        exit_code = _exit_code(result_record)
+
+        if exit_code is not None:
+            return "success" if exit_code == 0 else "error"
+
+        if part.is_error or envelope_error_text(part.tool_result_metadata):
+            return "error"
+
     if result_record.get("success") is True or result_record.get("ok") is True:
         return "success"
 
@@ -768,9 +855,6 @@ def tool_status(part: ToolPart, result_record: dict[str, Any]) -> ToolStatus:
         return "success"
 
     if part.tool_name == "read_file" and re.match(r"File not found:", error, re.I):
-        return "notice"
-
-    if part.tool_name == "terminal" and error == "Command failed with exit code 1.":
         return "notice"
 
     if is_neutral_failure(part.tool_name, part.result):
@@ -944,9 +1028,9 @@ def cronjob_subtitle(args_record: dict[str, Any], result_record: dict[str, Any])
 
     if jobs is not None:
         if not jobs:
-            return "No cron jobs"
+            return tr("assistant.tool.cron.emptySubtitle")
 
-        return f"{len(jobs)} cron job{'' if len(jobs) == 1 else 's'}"
+        return tr("assistant.tool.cron.jobCount", len(jobs))
 
     message = first_string_field(result_record, ["message"])
 
@@ -957,7 +1041,11 @@ def cronjob_subtitle(args_record: dict[str, Any], result_record: dict[str, Any])
     name = first_string_field(result_record, ["name"]) or first_string_field(args_record, ["name", "job_id"])
     label = capitalize(action)
 
-    return f"{label} {name}" if name else f"Cron {action}"
+    return (
+        tr("assistant.tool.cron.actionLabel", label, name)
+        if name
+        else tr("assistant.tool.cron.actionOnly", action)
+    )
 
 
 # ---- cronjobDetail ----
@@ -968,13 +1056,13 @@ def cronjob_detail(args_record: dict[str, Any], result_record: dict[str, Any]) -
 
     if jobs is not None:
         if not jobs:
-            return "No cron jobs scheduled"
+            return tr("assistant.tool.cron.emptyDetail")
 
         lines: list[str] = []
 
         for job in jobs[:20]:
             row = job if is_record(job) else {}
-            name = first_string_field(row, ["name", "id"]) or "job"
+            name = first_string_field(row, ["name", "id"]) or tr("assistant.tool.cron.jobNameFallback")
             sched = first_string_field(row, ["schedule_display", "schedule"])
 
             lines.append(f"- {name} · {sched}" if sched else f"- {name}")
@@ -984,10 +1072,13 @@ def cronjob_detail(args_record: dict[str, Any], result_record: dict[str, Any]) -
     next_run = cron_scalar(result_record.get("next_run_at"))
 
     rows: list[tuple[str, str]] = [
-        ("Schedule", cron_scalar(result_record.get("schedule"))),
-        ("Repeat", cron_scalar(result_record.get("repeat"))),
-        ("Delivery", cron_scalar(result_record.get("deliver"))),
-        ("Next run", format_cron_time(next_run) if next_run else ""),
+        (tr("assistant.tool.cron.field.schedule"), cron_scalar(result_record.get("schedule"))),
+        (tr("assistant.tool.cron.field.repeat"), cron_scalar(result_record.get("repeat"))),
+        (tr("assistant.tool.cron.field.delivery"), cron_scalar(result_record.get("deliver"))),
+        (
+            tr("assistant.tool.cron.field.nextRun"),
+            format_cron_time(next_run) if next_run else "",
+        ),
     ]
 
     lines = [f"{key}: {value}" for key, value in rows if value]
@@ -1011,20 +1102,28 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
             or find_first_url(args_record, result_record)
         )
 
-        return hostname_of(url) if url else "Navigated in browser"
+        return hostname_of(url) if url else tr("assistant.tool.subtitle.navigatedInBrowser")
 
     if tool_name == "browser_snapshot":
         snapshot = first_string_field(result_record, ["snapshot"])
 
-        return summarize_browser_snapshot(snapshot) if snapshot else "Captured a browser accessibility snapshot"
+        return (
+            summarize_browser_snapshot(snapshot)
+            if snapshot
+            else tr("assistant.tool.subtitle.capturedSnapshot")
+        )
 
     if tool_name == "browser_click":
         clicked = first_string_field(result_record, ["clicked"]) or first_string_field(args_record, ["ref", "target"])
 
         if not clicked:
-            return "Clicked on page"
+            return tr("assistant.tool.subtitle.clickedOnPage")
 
-        return f"Clicked page element (internal ref {clicked})" if clicked.startswith("@") else f"Clicked {clicked}"
+        return (
+            tr("assistant.tool.subtitle.clickedRef", clicked)
+            if clicked.startswith("@")
+            else tr("assistant.tool.subtitle.clicked", clicked)
+        )
 
     if tool_name in ("browser_fill", "browser_type"):
         field = first_string_field(args_record, ["label", "field", "ref", "target"])
@@ -1032,16 +1131,19 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
 
         joined = " · ".join(
             part_
-            for part_ in [f"Field: {field}" if field else "", f"Value: {compact_preview(value, 42)}" if value else ""]
+            for part_ in [
+                tr("assistant.tool.subtitle.fieldLabel", field) if field else "",
+                tr("assistant.tool.subtitle.valueLabel", compact_preview(value, 42)) if value else "",
+            ]
             if part_
         )
 
-        return joined or "Filled page input"
+        return joined or tr("assistant.tool.subtitle.filledInput")
 
     if tool_name == "web_search":
         query = first_string_field(args_record, ["search_term", "query"]) or context_value(args_record)
 
-        return f"Query: {query}" if query else "Queried web sources"
+        return tr("assistant.tool.subtitle.query", query) if query else tr("assistant.tool.subtitle.queriedWeb")
 
     if tool_name in ("terminal", "execute_code"):
         output = first_string_field(result_record, ["output", "stdout", "stderr"])
@@ -1066,7 +1168,7 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
             args_record
         )
 
-        return "" if command else "Executed command"
+        return "" if command else tr("assistant.tool.subtitle.executedCommand")
 
     if tool_name == "read_file" or is_file_edit_tool(tool_name):
         is_edit = is_file_edit_tool(tool_name)
@@ -1083,7 +1185,7 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
         if not is_edit:
             return fallback_detail_text(args_record, result_record)
 
-        return "Changed file" if inline_diff_from_result(result_record) else ""
+        return tr("assistant.tool.subtitle.changedFile") if inline_diff_from_result(result_record) else ""
 
     if tool_name == "web_extract":
         url = (
@@ -1092,7 +1194,7 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
             or find_first_url(args_record, result_record)
         )
 
-        return hostname_of(url) if url else "Fetched webpage"
+        return hostname_of(url) if url else tr("assistant.tool.subtitle.fetchedWebpage")
 
     if tool_name == "memory":
         return first_string_field(result_record, ["message", "error"])
@@ -1113,10 +1215,10 @@ def tool_subtitle(part: ToolPart, args_record: dict[str, Any], result_record: di
 
 def tool_detail_label(tool_name: str) -> str:
     if tool_name == "web_search":
-        return "Details"
+        return tr("assistant.tool.details.label")
 
     if tool_name == "browser_snapshot":
-        return "Snapshot summary"
+        return tr("assistant.tool.details.snapshotLabel")
 
     return ""
 
@@ -1209,7 +1311,7 @@ def nested_call_detail(args: dict[str, Any], result: Any) -> str:
     elif isinstance(result, str) and result.strip():
         lines.append(result.strip())
 
-    return "\n\n".join(line for line in lines if line)
+    return "\n\n".join(redact(line) for line in lines if line)
 
 
 _DETAIL_MAX_LINES = 5
@@ -1272,7 +1374,12 @@ def tool_detail_text(part: ToolPart, args_record: dict[str, Any], result_record:
         )
 
         if output or lines:
-            return "\n".join(value for value in [output, lines] if value)
+            text = "\n".join(value for value in [output, lines] if value)
+
+            if result_record.get("truncated"):
+                return text + "\n\n" + tr("assistant.tool.details.outputTruncated")
+
+            return text
 
         if part.tool_name == "terminal":
             return ""
@@ -1301,11 +1408,17 @@ def tool_detail_text(part: ToolPart, args_record: dict[str, Any], result_record:
         if aggregated:
             return aggregated
 
-    if part.tool_name == "read_file" and part.result is not None:
+    if (
+        part.tool_name in ("read_file", "mcp_filesystem_read_file", "mcp_filesystem_read_text_file")
+        and part.result is not None
+    ):
         content = first_string_field(result_record, ["content", "text", "data", "body"])
 
         if content:
             return content
+
+        if "content" in result_record and not content:
+            return tr("assistant.tool.details.emptyFile")
 
     if part.tool_name == "memory":
         return first_string_field(result_record, ["message", "error"])
@@ -1329,17 +1442,25 @@ def tool_detail_text(part: ToolPart, args_record: dict[str, Any], result_record:
         seconds = number_value(result_record.get("duration_s"))
         duration = "" if seconds is None else format_duration_seconds(seconds)
 
+        if (
+            not detail
+            and tool_status(part, result_record) == "success"
+            and isinstance(result_record.get("web"), list)
+            and not result_record["web"]
+        ):
+            detail = tr("assistant.tool.details.noResults")
+
         if not duration:
             return detail
 
         detail = re.sub(
             r"^\s*-\s*Duration\s+S\s*:\s*[-+]?[0-9.]+(?:e[-+]?[0-9]+)?\s*$",
-            f"- Duration: {duration}",
+            f"- {tr('assistant.tool.details.duration', duration)}",
             detail,
             flags=re.I | re.M | re.A,
         )
 
-        return re.sub(r"\bDuration\s+S\s*:", "Duration:", detail, flags=re.I | re.A)
+        return re.sub(r"\bDuration\s+S\s*:", tr("assistant.tool.details.durationKey"), detail, flags=re.I | re.A)
 
     if part.tool_name == "tool_describe":
         return tool_describe_detail(result_record)
@@ -1376,6 +1497,17 @@ def tool_copy_payload(part: ToolPart, view: ToolView) -> dict[str, str]:
     has_substantial_output = len(detail) > 16
 
     if part.tool_name in ("terminal", "execute_code"):
+        streams = [(name, text) for name, text in (("stdout", view.stdout), ("stderr", view.stderr)) if text]
+
+        if streams:
+            labelled = len(streams) > 1
+            chunks = [view.error.strip()] if view.error.strip() else []
+            chunks.extend(f"{name}\n{text.strip()}" if labelled else text.strip() for name, text in streams)
+            text = "\n\n".join(chunk for chunk in chunks if chunk)
+
+            if len(text) > 16:
+                return {"label": copy["output"], "text": text}
+
         if has_substantial_output:
             return {"label": copy["output"], "text": detail}
 
@@ -1605,11 +1737,14 @@ def build_tool_view(part: ToolPart | Mapping[str, Any], inline_diff: str) -> Too
     status = tool_status(part, result_record)
     error = "" if status == "success" else tool_error_text(part, result_record)
     memory_missed = part.tool_name == "memory" and part.result is not None and status != "success"
+    memory_staged = part.tool_name == "memory" and result_record.get("staged") is True
 
     if part.result is None:
         base_title = meta.pending
     elif memory_missed:
         base_title = tr("assistant.tool.memoryWriteNoted")
+    elif memory_staged:
+        base_title = tr("assistant.tool.memoryWriteStaged")
     else:
         base_title = meta.done
 
@@ -1641,20 +1776,45 @@ def build_tool_view(part: ToolPart | Mapping[str, Any], inline_diff: str) -> Too
 
     if error:
         deduped: list[str] = []
+        kept_lines: list[str] = []
 
-        for value in [error, detail_body]:
-            if not value:
+        for line in detail_body.splitlines():
+            entry = line.strip()
+
+            if entry == error.strip():
                 continue
-            if any(entry.strip() == value.strip() for entry in deduped):
+
+            value = entry.partition(":")[2].strip()
+
+            if entry.startswith("- ") and value == error.strip():
                 continue
-            deduped.append(value)
+
+            if entry.startswith("- Success: ") and value.lower() in ("true", "false"):
+                continue
+
+            kept_lines.append(line)
+
+        for value_text in [error, "\n".join(kept_lines).strip("\n")]:
+            if not value_text:
+                continue
+            if any(entry.strip() == value_text.strip() for entry in deduped):
+                continue
+            deduped.append(value_text)
 
         detail = "\n\n".join(deduped)
     else:
         detail = detail_body
 
-    if detail and (looks_redundant(title, detail) or looks_redundant(subtitle, detail)):
+    renders_ansi = part.tool_name in ("terminal", "execute_code")
+    stdout = first_string_field(result_record, ["stdout"]) if renders_ansi else ""
+    stderr_raw = first_string_field(result_record, ["stderr"]) if renders_ansi else ""
+    has_split_streams = renders_ansi and (bool(stdout) or bool(stderr_raw))
+
+    if detail and (looks_redundant(title, detail) or (looks_redundant(subtitle, detail) and has_split_streams)):
         detail = ""
+
+    if error and not detail:
+        detail = error
 
     search_hits = (
         extract_search_results(part.result) if part.tool_name == "web_search" and status != "error" else None
@@ -1668,20 +1828,28 @@ def build_tool_view(part: ToolPart | Mapping[str, Any], inline_diff: str) -> Too
 
     result_count = None if status == "error" else tool_result_count(part, args_record, result_record)
 
-    renders_ansi = part.tool_name in ("terminal", "execute_code")
-    stdout = first_string_field(result_record, ["stdout"]) if renders_ansi else ""
-    stderr_raw = first_string_field(result_record, ["stderr"]) if renders_ansi else ""
-    has_split_streams = renders_ansi and (bool(stdout) or bool(stderr_raw))
+    count_label = format_count_label(result_count) if result_count else None
+
+    if (
+        count_label is None
+        and part.tool_name == "web_search"
+        and status == "success"
+        and isinstance(result_record.get("web"), list)
+        and not result_record["web"]
+    ):
+        count_label = tr("assistant.tool.details.noResultsCount")
+
     terminal_command = shell_command(args_record) if part.tool_name == "terminal" else None
     terminal_exit_code = numeric_field(result_record, "exit_code") if part.tool_name == "terminal" else None
     image = tool_image_url(args_record, result_record)
     foldable = bool(detail or inline_diff or image or search_hits or stdout or stderr_raw)
 
     return ToolView(
-        count_label=format_count_label(result_count) if result_count else None,
+        count_label=count_label,
         detail=detail,
-        detail_label="Error details" if error else tool_detail_label(part.tool_name),
+        detail_label=tr("assistant.tool.details.errorLabel") if error else tool_detail_label(part.tool_name),
         duration_label=duration_label(result_record),
+        error=error,
         icon=meta.icon,
         image_url=image,
         inline_diff=inline_diff,

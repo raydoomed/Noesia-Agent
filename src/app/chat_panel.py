@@ -15,7 +15,7 @@ import hashlib
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, Iterator, cast
 from urllib.parse import unquote, urlparse
 
 import PySide6.QtCore as QtCore
@@ -81,6 +81,7 @@ class _Input(QtWidgets.QPlainTextEdit):
         super().__init__(parent)
         self._ph_text = ""
         self._ph_on = False
+        self._press_sel: tuple[int, int] | None = None
 
     def set_placeholder(self, text: str) -> None:
         self._ph_text = text
@@ -103,6 +104,29 @@ class _Input(QtWidgets.QPlainTextEdit):
         painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter, self._ph_text)
         painter.end()
 
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
+        cursor = self.textCursor()
+        self._press_sel = (
+            (cursor.selectionStart(), cursor.selectionEnd()) if cursor.hasSelection() else None
+        )
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
+        cursor = self.textCursor()
+        if (
+            self._press_sel is not None
+            and (cursor.selectionStart(), cursor.selectionEnd()) == self._press_sel
+            and bool(event.buttons() & QtCore.Qt.MouseButton.LeftButton)
+        ):
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
+        self._press_sel = None
+        super().mouseReleaseEvent(event)
+        if not self.hasFocus():
+            self.setFocus()
+
 
 class _CodeMark(QtGui.QTextBlockUserData):
     """「这一块是代码块」——复制按钮靠它命中，不再靠底色猜（底色的 HTML 行为不稳）。"""
@@ -111,6 +135,25 @@ class _CodeMark(QtGui.QTextBlockUserData):
         super().__init__()
         self.fence_id = fence_id
         self.is_pad = is_pad
+
+
+class _CodeJob:
+    """排队上色的一段代码：行一段段算、一段段刷，中间让出事件循环。"""
+
+    def __init__(
+        self,
+        document: QtGui.QTextDocument,
+        anchor: int,
+        positions: list[int],
+        base: QtGui.QTextCharFormat,
+        rows: Iterator[list[tuple[str, str | None, bool]]],
+    ) -> None:
+        self.document = document
+        self.anchor = anchor
+        self.positions = positions
+        self.base = base
+        self.rows = rows
+        self.next = 0
 
 
 class _MsgMark(QtGui.QTextBlockUserData):
@@ -329,6 +372,14 @@ def _keep_edge_spaces(markup: str) -> str:
 _PHOTO_CACHE = 24
 _ORIGINAL_CACHE = 6
 _THUMB_WIDTH = 200
+#: 表格单元格内边距：跟 `markdown_render._style_tables` 里写的 `cellpadding='6'` 一致。
+_TABLE_CELL_PAD = 6.0
+#: 图片插进来时的原始显示尺寸，记在字符格式上：缩过以后还得按它长回原样。
+_IMG_NAT_W = QtGui.QTextFormat.Property.UserProperty + 1
+_IMG_NAT_H = QtGui.QTextFormat.Property.UserProperty + 2
+#: 正文里的 `<img>` 标签（带不带别的属性都算），本地图片按它逐个换资源名。
+_IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_IMG_SRC = re.compile(r"""src=(['"])(.*?)\1""", re.IGNORECASE)
 _HINT_TEXT = "Enter 发送 · Esc 收起 · 拖边缘缩放"
 
 _IMAGE_SUFFIX = {
@@ -408,14 +459,18 @@ from app.user_state import window_settings
 from app.tool_view.ansi import has_ansi_codes as ansi_codes, parse_ansi
 from app.tool_scroll import ToolScroll
 from app.tool_view.diffview import diff_rows, strip_diff_file_headers
-from app.tool_view.code import highlight_code as code_highlight
+from app.tool_view.code import (
+    _lexer_for as code_lexer_for,
+    _style_color_map as code_style_colors,
+    highlight_code as code_highlight,
+)
 from app.tool_view import delegate as delegate_view
 from app.tool_view.fmt import format_duration_seconds
 from app.tool_view.helpers import is_file_edit_tool, strip_ansi
 from app.tool_view.icons import icon_svg
 from app.tool_view.codicon_icons import codicon_for_filename
 from app.tool_view.adapter import view_for
-from app.tool_view.model import count_diff_line_stats, tool_copy_payload, tool_meta
+from app.tool_view.model import count_diff_line_stats, tool_copy_payload, tool_meta, without_leading_action
 from app.model_menu import current_label, fill_menu, group_models
 from app.window_geometry import (
     cursor_for,
@@ -427,7 +482,7 @@ from app.window_geometry import (
 
 PANEL_WIDTH = 420
 PANEL_HEIGHT = 460
-MIN_PANEL_WIDTH = 280
+MIN_PANEL_WIDTH = 406
 MIN_PANEL_HEIGHT = 300
 TITLE_FULL = "Noesia Agent"
 TITLE_SHORT = "Noesia"
@@ -1709,6 +1764,8 @@ class ChatPanel(QtWidgets.QWidget):
     def _init_state(self) -> None:
         self._bubble_has_text = False
         self._busy = False
+        # 上一次真的把话交出去的时刻：忙起来之后再按一下（双击、长按回车的尾巴）不算「停止」。
+        self._submitted_at = 0.0
         self._interrupted = False
         self._assistant_pending = ""
         self._window = HistoryWindow()
@@ -1767,6 +1824,8 @@ class ChatPanel(QtWidgets.QWidget):
         # 这次派发的结局（从批次完成通知里数出来的）：历史里的子代理卡不能停「运行中」。
         self._settled_delegations: dict[str, list[dict]] = {}
         self._replaying_fold = False
+        self._code_paint_jobs: list[_CodeJob] = []
+        self._code_painting = False
         self._md_block: list[str] = []
         self._para_break = False
         self._md_fence = False
@@ -1889,6 +1948,10 @@ class ChatPanel(QtWidgets.QWidget):
         self._restoring = False
         self._diff_texts: dict[int, tuple[str | None, str]] = {}
         self._tool_payloads: dict[int, tuple[str, str]] = {}
+        #: 图片/格子图按列宽收拢：插入后插一次、窗口改宽后插一次，攒到下一拍统一做。
+        self._fit_timer = QtCore.QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit_wide_content)
 
     def _setup_scrollbars(self) -> None:
         self.view.viewport().setMouseTracking(True)
@@ -1986,7 +2049,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._box_row = box_row
         self._voice_orb = VoiceOrb(box)
         self._voice_orb.hide()
-        self._voice_orb.pressed.connect(self._voice_hold_start)
+        self._voice_orb.pressed.connect(self._on_orb_pressed)
         self._voice_orb.released.connect(self._voice_hold_end)
         box_row.addWidget(self._voice_orb, 1, QtCore.Qt.AlignmentFlag.AlignCenter)
 
@@ -2083,6 +2146,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._attachments: list[dict] = []
         self._clipboard_seq = 0
         self._attach_chips: list[QtWidgets.QFrame] = []
+        self._attach_retry: list[dict | None] = []
         self._attach_bar = QtWidgets.QFrame(self._frame)
         self._attach_bar.setObjectName("attachbar")
         self._attach_row = QtWidgets.QHBoxLayout(self._attach_bar)
@@ -2307,6 +2371,12 @@ class ChatPanel(QtWidgets.QWidget):
         """
         logger.info("[界面] 清空窗口（%s）", reason or "未说明")
         self._clear_transcript()
+        # 换会话才真把图片缓存丢掉：重铺（翻页、重连）走 `_clear_transcript`，那时这些还得留着。
+        self._photos.clear()
+        self._photo_keys.clear()
+        self._photo_sources.clear()
+        self._originals.clear()
+        self._photo_pending.clear()
         self._window = HistoryWindow()
         self._older_loading = False
         self._older_pending = False
@@ -2388,12 +2458,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._delegate_cards = {}
         self._delegate_latest = ""
         self._icon_registered.clear()
-        self._photos.clear()
-        self._photo_keys.clear()
-        self._photo_sources.clear()
-        self._originals.clear()
         self._local_photos.clear()
-        self._photo_pending.clear()
         self._fence_cache.clear()
         self._review_count = 0
         self._review_folded = False
@@ -3562,6 +3627,40 @@ class ChatPanel(QtWidgets.QWidget):
                 return
             block = block.next()
 
+    def _insert_before_bar(self, markup: str) -> None:
+        """灰字落在正文末尾，不是按钮底下：动作条那一块空段落占着消息的最后一段。
+
+        `insertHtml` 一律往文档末尾插，于是「已停止」成了动作条下面的一行——看着像下一条消息的开头。
+        插在动作条那段前面，观感才是「这段回答到此为止」。
+
+        刚结束的这一轮就是文档里最后那条动作条（`_live_rows` 和 `_msgs` 未必是同一个字典，
+        按块上的标记认才靠得住）。
+        """
+        bar = self._live_bar_block()
+        mark = bar.userData() if bar is not None else None
+        if bar is None or not isinstance(mark, _BarMark):
+            self._insert_html(markup)
+            return
+        cursor = QtGui.QTextCursor(self.view.document())
+        start = bar.position()
+        if start <= 0:
+            self._insert_html(markup)
+            return
+        cursor.setPosition(start - 1)
+        cursor.insertBlock(_plain_block_format())
+        cursor.insertHtml(markup)
+        self._rebind_bar_block(mark.msg)
+
+    def _live_bar_block(self) -> QtGui.QTextBlock | None:
+        """文档里最后一条动作条：最新那一轮消息的按钮位。"""
+        found = None
+        block = self.view.document().firstBlock()
+        while block.isValid():
+            if isinstance(block.userData(), _BarMark):
+                found = block
+            block = block.next()
+        return found
+
     def _refresh_bar_face(self, msg: dict) -> None:
         """反应变了，动作条上那颗按钮跟着换：笑脸 ↔ 那颗 emoji。"""
         buttons = msg.get("bar_buttons") or []
@@ -3576,6 +3675,7 @@ class ChatPanel(QtWidgets.QWidget):
         pixmap = self._attachment_pixmap(item)
         if pixmap is None:
             self._insert_html(f"<br><span style='color:#9aa4b2;'>📎 {html.escape(item['name'])}</span>")
+            self._note_attachment_row(item)
             return
         self._image_seq += 1
         key = f"noesia-image://user-{self._image_seq}"
@@ -3588,6 +3688,14 @@ class ChatPanel(QtWidgets.QWidget):
         )
         width = min(200, pixmap.width() or 200)
         self._insert_photo_block(key, width)
+        self._note_attachment_row(item)
+
+    def _note_attachment_row(self, item: dict) -> None:
+        """记下这条附件落在哪一段：引擎回头说它没收下，要按段改成「没送达」。"""
+        if not self._msgs:
+            return
+        rows = self._msgs[-1].setdefault("attach_rows", [])
+        rows.append((str(item.get("name") or ""), self.view.document().lastBlock()))
 
     def _insert_photo_block(self, key: str, width: int) -> None:
         """图自己占一段：段格式沿用这条消息的缩进与留白，行高按单倍，不另起空行。
@@ -3917,15 +4025,24 @@ class ChatPanel(QtWidgets.QWidget):
     def _photo_key(self, url: str) -> str:
         """给这个网址安排一个文档资源名；还没取过的顺手发起下载。"""
         key = self._photo_keys.get(url)
+        document = self.view.document()
         if key is None:
             digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
             key = f"noesia-photo://{digest}"
             self._photo_keys[url] = key
             self._photo_sources[key] = url
-            self.view.document().addResource(
+            document.addResource(
                 QtGui.QTextDocument.ResourceType.ImageResource,
                 QtCore.QUrl(key),
                 self._photo_placeholder("图片加载中…"),
+            )
+        elif url in self._photos:
+            # 重铺会换一份文档（`view.clear()`），资源是挂在文档上的：取回来的图得重新登记一次，
+            # 不然这张图落到新文档里就是一块空白，又得再下一次网。
+            document.addResource(
+                QtGui.QTextDocument.ResourceType.ImageResource,
+                QtCore.QUrl(key),
+                self._photos[url],
             )
         if url not in self._photos and url not in self._photo_pending:
             self._photo_fetch(url, key)
@@ -3989,6 +4106,9 @@ class ChatPanel(QtWidgets.QWidget):
         插之前注册进文档资源，`<img>` 才有东西可画。
         """
         self._register_math_images(markup)
+        if "<img" in markup or "<table" in markup:
+            self._fit_timer.start(0)
+        markup = self._local_image_sources(markup)
         if "http" not in markup:
             return markup
         try:
@@ -3996,6 +4116,37 @@ class ChatPanel(QtWidgets.QWidget):
         except Exception:
             logger.warning("正文图片处理失败，按原文插入", exc_info=True)
             return markup
+
+    def _local_image_sources(self, markup: str) -> str:
+        """正文里的本地图片：找得到的登记成文档资源，找不到的换成一行灰字。
+
+        `![](data/x.png)` 走 markdown 出来的 src 就是个路径，Qt 既不认路径也不会去读盘，
+        原样插进文档只剩一块看不见的空白——比报错还难受，至少报错能让人去改路径。
+        """
+        if "<img" not in markup.lower():
+            return markup
+
+        def swap(match: re.Match[str]) -> str:
+            tag = match.group(0)
+            found = _IMG_SRC.search(tag)
+            if found is None:
+                return tag
+            url = html.unescape(found.group(2))
+            if url.lower().startswith(("http://", "https://", "noesia-")):
+                return tag
+            path = media_links.resolve(url, self._media_roots)
+            if not path.is_file():
+                path = media_links.resolve(unquote(url), self._media_roots)
+            pixmap = QtGui.QPixmap(str(path)) if path.is_file() else QtGui.QPixmap()
+            if pixmap.isNull():
+                return f"<span style='color:#9aa4b2;'>图片找不到：{html.escape(unquote(url))}</span>"
+            key = f"noesia-local://{hashlib.sha1(str(path).encode('utf-8')).hexdigest()[:12]}"
+            self.view.document().addResource(
+                QtGui.QTextDocument.ResourceType.ImageResource, QtCore.QUrl(key), pixmap
+            )
+            return f'<img src="{key}">'
+
+        return _IMG_TAG.sub(swap, markup)
 
     def _register_math_images(self, markup: str) -> None:
         """公式图注册进 QTextDocument 文档资源；同名重复注册只是覆盖，没有副作用。"""
@@ -4009,6 +4160,223 @@ class ChatPanel(QtWidgets.QWidget):
                 QtCore.QUrl(src),
                 pixmap,
             )
+
+    def _text_column(self) -> int:
+        """正文能排多宽：文档宽减掉两边留白。图片和格子图都按这个数收。"""
+        document = self.view.document()
+        return max(1, int(document.textWidth() - 2 * document.documentMargin()))
+
+    def _image_natural(self, image: QtGui.QTextImageFormat) -> tuple[float, float] | None:
+        """这张图插进来时的原始显示尺寸。
+
+        公式图是 2 倍密度渲的，文档资源里那张 PNG 的像素宽是显示尺寸的两倍；格子图两侧的
+        括号更是按整块高度竖着拉过的，原始高度只留在插进来的 `<img height>` 上。所以第一次
+        见到时把当时的尺寸记进字符格式，之后一直认它；只有格式上没有尺寸（网络图还没落地）
+        才退回资源里的位图尺寸。
+        """
+        width = image.property(_IMG_NAT_W)
+        height = image.property(_IMG_NAT_H)
+        if isinstance(width, float) and isinstance(height, float) and width > 0:
+            return width, height
+        if image.width() > 0:
+            return float(image.width()), float(image.height())
+        pixmap = self.view.document().resource(
+            QtGui.QTextDocument.ResourceType.ImageResource, QtCore.QUrl(image.name())
+        )
+        if isinstance(pixmap, QtGui.QPixmap) and not pixmap.isNull():
+            ratio = pixmap.devicePixelRatio() or 1.0
+            return pixmap.width() / ratio, pixmap.height() / ratio
+        return None
+
+    def _scale_image(
+        self, document: QtGui.QTextDocument, position: int, image: QtGui.QTextImageFormat, scale: float
+    ) -> bool:
+        """把一张图按 scale 缩到原始尺寸的多少倍；没变就不碰，免得整篇重排。"""
+        natural = self._image_natural(image)
+        if natural is None or natural[0] <= 0:
+            return False
+        width = max(1.0, float(int(natural[0] * scale)))
+        height = max(1.0, round(natural[1] * scale, 2))
+        if abs(image.width() - width) < 0.5 and abs(image.height() - height) < 0.5:
+            return False
+        sized = QtGui.QTextImageFormat(image)
+        sized.setProperty(_IMG_NAT_W, natural[0])
+        sized.setProperty(_IMG_NAT_H, natural[1])
+        sized.setWidth(width)
+        sized.setHeight(height)
+        cursor = QtGui.QTextCursor(document)
+        cursor.setPosition(position)
+        cursor.setPosition(position + 1, QtGui.QTextCursor.MoveMode.KeepAnchor)
+        cursor.setCharFormat(sized)
+        return True
+
+    @staticmethod
+    def _cell_fragments(document: QtGui.QTextDocument, cell: QtGui.QTextTableCell) -> list[QtGui.QTextFragment]:
+        """一个格子里的字符片段（按格子起止光标切块，跨段的也收齐）。"""
+        start = cell.firstCursorPosition().position()
+        end = cell.lastCursorPosition().position()
+        pieces: list[QtGui.QTextFragment] = []
+        block = document.findBlock(start)
+        while block.isValid() and block.position() < end:
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                if fragment.isValid() and start <= fragment.position() < end:
+                    pieces.append(fragment)
+                it += 1
+            block = block.next()
+        return pieces
+
+    @staticmethod
+    def _tables(document: QtGui.QTextDocument) -> list[QtGui.QTextTable]:
+        tables: list[QtGui.QTextTable] = []
+        it = document.rootFrame().begin()
+        while not it.atEnd():
+            frame = it.currentFrame()
+            if isinstance(frame, QtGui.QTextTable):
+                tables.append(frame)
+            it += 1
+        return tables
+
+    def _fit_table(self, document: QtGui.QTextDocument, table: QtGui.QTextTable, column: int) -> bool:
+        """格子图整表收进列宽：格子里的图等比缩，列宽按同一比例钉住，总宽不越过列宽。
+
+        只缩单张图没用——一张 16px 的格子乘 20 列照样顶出屏幕，得整表一起收。列宽要靠
+        `columnWidthConstraints`（Qt 的表格没有逐列 `setColumnWidth`），而且写得比内容最小宽
+        还窄也不会生效，所以图先缩、列宽再按缩后的尺寸给。窗口拉宽回原尺寸时把约束清掉，
+        让 Qt 自己按内容排版。
+
+        纯文字表不收列宽（约束在这类表上反而会把表撑得更宽，见 `_tighten_table`），改收内边距：
+        列一多（20 列那种）顶出去的全是每格那点内边距，而聊天窗没有横向滚动条，右边那截谁也摸不到。
+        """
+        rows, columns = table.rows(), table.columns()
+        natural: list[float] = []
+        current: list[float] = []
+        has_image = False
+        for c in range(columns):
+            widest_nat = widest_cur = 0.0
+            for r in range(rows):
+                cell = table.cellAt(r, c)
+                if not cell.isValid() or cell.columnSpan() != 1:
+                    continue
+                cell_nat = cell_cur = 0.0
+                for fragment in self._cell_fragments(document, cell):
+                    fmt = fragment.charFormat()
+                    if fmt.isImageFormat():
+                        has_image = True
+                        image = fmt.toImageFormat()
+                        natural_size = self._image_natural(image)
+                        cell_nat += natural_size[0] if natural_size else 0.0
+                        cell_cur += image.width()
+                    else:
+                        advance = QtGui.QFontMetricsF(fmt.font()).horizontalAdvance(fragment.text())
+                        cell_nat += advance
+                        cell_cur += advance
+                widest_nat = max(widest_nat, cell_nat)
+                widest_cur = max(widest_cur, cell_cur)
+            natural.append(widest_nat)
+            current.append(widest_cur)
+        natural_sum = sum(natural)
+        if natural_sum <= 0:
+            return False
+        width = document.documentLayout().frameBoundingRect(table).width()
+        constrained = bool(table.format().columnWidthConstraints())
+        if not constrained and width <= column + 1 and table.format().cellPadding() >= _TABLE_CELL_PAD:
+            return False
+        if not has_image:
+            return self._tighten_table(document, table, column)
+        padded = max(0.0, width - sum(current))
+        scale = max(0.0, min(1.0, (column - padded) / natural_sum))
+        if scale >= 1.0 and not constrained:
+            return False
+        for r in range(rows):
+            for c in range(columns):
+                cell = table.cellAt(r, c)
+                if not cell.isValid():
+                    continue
+                for fragment in self._cell_fragments(document, cell):
+                    fmt = fragment.charFormat()
+                    if fmt.isImageFormat():
+                        self._scale_image(document, fragment.position(), fmt.toImageFormat(), scale)
+        table_format = QtGui.QTextTableFormat(table.format())
+        if scale >= 1.0:
+            table_format.setColumnWidthConstraints([])
+        else:
+            table_format.setColumnWidthConstraints(
+                [
+                    QtGui.QTextLength(
+                        QtGui.QTextLength.Type.FixedLength,
+                        max(1, int(natural[c] * scale + padded / columns)),
+                    )
+                    for c in range(columns)
+                ]
+            )
+        table.setFormat(table_format)
+        return True
+
+    def _tighten_table(self, document: QtGui.QTextDocument, table: QtGui.QTextTable, column: int) -> bool:
+        """纯文字表收内边距：压不下去的是「每格最窄那截」之和，能动的只有格与格之间的空白。
+
+        Qt 从不把字排得比最短一串还窄，所以最小宽是硬的；`columnWidthConstraints` 在这种表上
+        写成比最小宽还小就等于没写，写大了反而把表撑开。内边距是唯一能收的东西：先放回默认
+        6px（窗口拉宽后要长回原样），装不进再 4 → 2 → 0 逐个试。
+        """
+        current_pad = table.format().cellPadding()
+        width = document.documentLayout().frameBoundingRect(table).width()
+        if current_pad >= _TABLE_CELL_PAD and width <= column + 1:
+            return False
+        changed = False
+        if current_pad != _TABLE_CELL_PAD:
+            table_format = QtGui.QTextTableFormat(table.format())
+            table_format.setCellPadding(_TABLE_CELL_PAD)
+            table.setFormat(table_format)
+            width = document.documentLayout().frameBoundingRect(table).width()
+            changed = True
+        for pad in (4.0, 2.0, 0.0):
+            if width <= column + 1:
+                break
+            table_format = QtGui.QTextTableFormat(table.format())
+            table_format.setCellPadding(pad)
+            table.setFormat(table_format)
+            width = document.documentLayout().frameBoundingRect(table).width()
+            changed = True
+        return changed
+
+    def _fit_wide_content(self) -> None:
+        """比正文列宽还宽的东西按列宽收拢：图片等比缩、格子图整表缩。
+
+        插进来时和窗口改宽时都走这一趟；原始尺寸记在字符格式上（见 `_image_natural`），
+        所以窗口拉宽能长回原样。普通图片已经夹过 200，这里只缩不放。
+        """
+        document = self.view.document()
+        column = self._text_column()
+        try:
+            changed = False
+            for table in self._tables(document):
+                changed = self._fit_table(document, table, column) or changed
+            block = document.firstBlock()
+            while block.isValid():
+                in_table = isinstance(document.frameAt(block.position()), QtGui.QTextTable)
+                it = block.begin()
+                while not it.atEnd():
+                    fragment = it.fragment()
+                    if fragment.isValid() and fragment.charFormat().isImageFormat() and not in_table:
+                        image = fragment.charFormat().toImageFormat()
+                        natural = self._image_natural(image)
+                        if natural and natural[0] > 0:
+                            scale = min(1.0, column / natural[0])
+                            if image.width() > 0 or scale < 1.0:
+                                changed = (
+                                    self._scale_image(document, fragment.position(), image, scale)
+                                    or changed
+                                )
+                    it += 1
+                block = block.next()
+        except Exception:
+            logger.warning("正文按列宽收拢失败", exc_info=True)
+            return
+        if changed and self._follow and not self._restoring:
+            self._scroll_to_end_later()
 
     def _swap_image_sources(self, markup: str) -> str:
         marker = 'src="'
@@ -4337,6 +4705,9 @@ class ChatPanel(QtWidgets.QWidget):
             return
         if target.startswith("rm:"):
             self._retract_reaction(target)
+            return
+        if target.startswith("attach:") and target[7:].isdigit():
+            self._retry_attachment(int(target[7:]))
             return
         self._open_media(url)
 
@@ -4765,7 +5136,7 @@ class ChatPanel(QtWidgets.QWidget):
         if view.count_label:
             label = f"{label} · {view.count_label}"
         if is_file_edit and view.inline_diff:
-            stats = count_diff_line_stats(view.inline_diff)
+            stats = count_diff_line_stats(strip_diff_file_headers(strip_ansi(view.inline_diff)))
             if stats["added"] or stats["removed"]:
                 label = f"{label} +{stats['added']} −{stats['removed']}"
         elif view.duration_label and not pending:
@@ -4776,15 +5147,15 @@ class ChatPanel(QtWidgets.QWidget):
             label = f"! {label}"
 
         if is_file_edit and not pending and view.status != "error" and not view.inline_diff:
+            stuck = self._tool_folds.get(tool_id) if tool_id else None
             if tool_id:
                 self._tool_started.pop(tool_id, None)
                 if not self._tool_started:
                     self._tool_clock.stop()
-                stuck = self._tool_folds.get(tool_id)
-                if stuck is not None:
-                    self._folds.retitle(stuck, label)
-                    self._note_fold(stuck, "tool", label=label)
-            return
+            if stuck is not None:
+                self._folds.retitle(stuck, label)
+                self._note_fold(stuck, "tool", view=view, label=label)
+                return
 
         glyph = self._tool_glyph(view, pending=pending, file_edit=is_file_edit)
         fold = self._tool_folds.get(tool_id) if tool_id else None
@@ -5140,19 +5511,27 @@ class ChatPanel(QtWidgets.QWidget):
         for fold, base, started, _icon in list(self._tool_started.values()):
             self._folds.retitle(fold, f"{base} · {format_duration_seconds(time.monotonic() - started)}")
 
-    def _settle_running_tools(self, word: str) -> None:
+    def _settle_running_tools(self, word_key: str) -> None:
         """把还挂着「进行中」钟的工具行收尾：表要停，图标也不能再是那只蓝钟。
 
-        `word` 是结尾说法：自己按停是「已停止」，引擎断了是「没跑完」。不收尾的话，
+        `word_key` 是结尾说法的文案键：自己按停是 `stopped`，引擎断了是 `unfinished`。不收尾的话，
         行下面已经写着「已停止」，上面那只钟还在跳秒——看着像它其实还在跑。
         """
+        word = tool_tr(f"assistant.tool.status.{word_key}")
         for _tool_id, (fold, base, _started, icon) in list(self._tool_started.items()):
             settled = self._glyph_format(icon or "tools", self.GLYPH_COLORS["notice"])
             if settled is not None:
                 fold.glyph = settled
-            label = base[2:] if base.startswith("正在") else base
+            label = base
+            for verb in (tool_tr("assistant.tool.actions.running"), tool_tr("assistant.tool.actions.runningCode")):
+                label = without_leading_action(label, verb)
             self._folds.retitle(fold, f"{label} · {word}")
             self._note_fold(fold, "tool", label=f"{label} · {word}")
+            entry = self._fold_entries.get(id(fold))
+            stored = entry.get("view") if entry is not None else None
+            if stored is not None:
+                stored.title = f"{label} · {word}"
+                stored.status = "notice"
         self._tool_started.clear()
         self._tool_clock.stop()
         self._spin_timer.stop()
@@ -5287,26 +5666,18 @@ class ChatPanel(QtWidgets.QWidget):
         if self._tool_detail_seen.get(fold.key) == stamp:
             return
         self._tool_detail_seen[fold.key] = stamp
-        if view.status == "error":
-            detail = view.detail or ""
-            if not detail:
-                return
-            lines = detail.split("\n")
-            summary = lines[0].strip()
-            body = "\n".join(lines[1:]).strip()
-            red = QtGui.QTextCharFormat(self._tool_body_format)
-            red.setForeground(QtGui.QColor("#e06c75"))
-            rows: list[list[tuple[str, QtGui.QTextCharFormat]]] = []
-            if summary:
-                rows.append([(summary, red)])
-            if body:
-                rows.append([(body, red)])
-            self._folds.append_runs(fold, rows)
-            return
+        red = QtGui.QTextCharFormat(self._tool_body_format)
+        red.setForeground(QtGui.QColor("#e06c75"))
 
         if view.stdout or view.stderr:
-            if view.detail_label:
-                self._folds.append_runs(fold, [[(view.detail_label, self._label_format())]])
+            rows: list[list[tuple[str, QtGui.QTextCharFormat]]] = []
+            summary = view.error.strip() if view.status == "error" else ""
+            if summary:
+                rows.append([(summary, red)])
+            elif view.detail_label:
+                rows.append([(view.detail_label, self._label_format())])
+            if rows:
+                self._folds.append_runs(fold, rows)
             if view.stdout:
                 if view.stderr:
                     self._folds.append_runs(fold, [[("stdout", self._label_format())]])
@@ -5316,8 +5687,22 @@ class ChatPanel(QtWidgets.QWidget):
                 self._append_text(fold, view.stderr, ansi=bool(view.renders_ansi))
             return
 
-        if not view.detail:
+        detail = view.detail or ""
+        if not detail:
             return
+
+        if view.status == "error":
+            lines = detail.split("\n")
+            error_rows: list[list[tuple[str, QtGui.QTextCharFormat]]] = []
+            summary = lines[0].strip()
+            body = "\n".join(lines[1:]).strip()
+            if summary:
+                error_rows.append([(summary, red)])
+            if body:
+                error_rows.append([(body, red)])
+            self._folds.append_runs(fold, error_rows)
+            return
+
         if view.detail_label:
             self._folds.append_runs(fold, [[(view.detail_label, self._label_format())]])
         self._append_text(fold, view.detail, ansi=bool(view.renders_ansi))
@@ -5536,8 +5921,14 @@ class ChatPanel(QtWidgets.QWidget):
                 cut = n
                 break
         tail = text[cut:].strip()
-        if tail:
+        if not tail:
+            return
+        if cut:
             self.append_chunk(tail)
+            return
+        # 一个字都没在屏上：这是另一段（工具旁的旁白 / 被停门拦下的定稿），
+        # 直接贴在答案尾巴上会读成同一句，所以另起一段。
+        self.append_chunk("\n\n" + tail)
 
     def flush_reasoning(self) -> None:
         """把攒着的思考落进那个折叠段（回答开始、本轮结束、出错时都要先刷一下）。"""
@@ -5728,11 +6119,7 @@ class ChatPanel(QtWidgets.QWidget):
         block_format.setBottomMargin(0)
         head_format = QtGui.QTextBlockFormat(block_format)
         head_format.setTopMargin(4)
-        lines = code.split("\n")
-        if lines and lines[-1] == "":
-            lines.pop()
-        if not lines:
-            lines = [""]
+        lines = [line.removesuffix("\x0d") for line in code.splitlines()] or [""]
         render_pad = len(lines) == 1
         if render_pad:
             lines.append(" ")
@@ -5756,35 +6143,156 @@ class ChatPanel(QtWidgets.QWidget):
         cursor.setBlockFormat(head_format)
         anchor = cursor.position()
 
-        colored = code_highlight(code if len(lines) > 1 else lines[0], language)
-        for index in range(len(lines)):
-            if index:
-                cursor.insertBlock(block_format)
-                cursor.setCharFormat(base)
-            tokens = colored[index] if index < len(colored) else []
-            tokens = [token for token in tokens if token[0]]
-            if not tokens:
-                cursor.insertText(" ", base)
-                continue
-            for text, color, bold in tokens:
-                fmt = QtGui.QTextCharFormat(base)
-                if color:
-                    fmt.setForeground(QtGui.QColor(color))
-                if bold:
-                    fmt.setFontWeight(QtGui.QFont.Weight.Bold)
-                cursor.insertText(text, fmt)
+        rows = [line or " " for line in lines]
+        document = self.view.document()
+        cursor.insertText("\n".join(rows), base)
+        end = cursor.position()
 
-        tail_format = cursor.blockFormat()
+        span = QtGui.QTextCursor(document)
+        span.setPosition(anchor)
+        span.setPosition(end, QtGui.QTextCursor.MoveMode.KeepAnchor)
+        span.setBlockFormat(block_format)
+        first = document.findBlock(anchor)
+        last = document.findBlock(end)
+        QtGui.QTextCursor(first).setBlockFormat(head_format)
+        tail_format = last.blockFormat()
         tail_format.setBottomMargin(4)
-        cursor.setBlockFormat(tail_format)
+        QtGui.QTextCursor(last).setBlockFormat(tail_format)
 
-        block = cursor.block()
-        pad_pos = block.position() if render_pad else -1
-        while block.isValid() and block.position() >= anchor:
-            block.setUserData(_CodeMark(anchor, is_pad=block.position() == pad_pos))
-            block = block.previous()
+        positions: list[int] = []
+        start = anchor
+        for text in rows:
+            positions.append(start)
+            start += len(text) + 1
+
+        block = first
+        while block.isValid():
+            block.setUserData(_CodeMark(anchor, is_pad=render_pad and block == last))
+            if block == last:
+                break
+            block = block.next()
+
+        source = code if len(lines) > 1 else lines[0]
+        if len(rows) <= self._CODE_PAINT_ROWS:
+            self._paint_code_rows(document, positions, code_highlight(source, language), base)
+        else:
+            self._queue_code_rows(document, anchor, positions, source, language, base)
 
         self._settle_insert()
+
+    _CODE_PAINT_ROWS = 240
+
+    def _paint_code_rows(
+        self,
+        document: QtGui.QTextDocument,
+        positions: list[int],
+        rows: list[list[tuple[str, str | None, bool]]],
+        base: QtGui.QTextCharFormat,
+    ) -> None:
+        """给这几行刷上颜色：几百行一批，改完一批让出一次事件循环。"""
+        cursor = QtGui.QTextCursor(document)
+        cursor.beginEditBlock()
+        for index, start in enumerate(positions):
+            if index >= len(rows):
+                break
+            position = start
+            for text, color, bold in rows[index]:
+                if not text:
+                    continue
+                if color or bold:
+                    fmt = QtGui.QTextCharFormat(base)
+                    if color:
+                        fmt.setForeground(QtGui.QColor(color))
+                    if bold:
+                        fmt.setFontWeight(QtGui.QFont.Weight.Bold)
+                    cursor.setPosition(position)
+                    cursor.setPosition(position + len(text), QtGui.QTextCursor.MoveMode.KeepAnchor)
+                    cursor.setCharFormat(fmt)
+                position += len(text)
+        cursor.endEditBlock()
+
+    def _queue_code_rows(
+        self,
+        document: QtGui.QTextDocument,
+        anchor: int,
+        positions: list[int],
+        source: str,
+        language: str,
+        base: QtGui.QTextCharFormat,
+    ) -> None:
+        """几千行的代码块：正文先塞进去，颜色一段段算、一段段刷。
+
+        整段交给 pygments 要三百毫秒，摆在插入那一刻就是一次肉眼可见的卡顿（放后台线程也不行：
+        计算期间界面线程抢不到解释器，一样卡）。词法分析本来就是一次从头到尾的遍历，
+        拆成「算一段、刷一段、让出一次事件循环」，卡顿就摊平成每轮十几毫秒。
+        """
+        job = _CodeJob(document, anchor, positions, base, self._stream_code_rows(source, language))
+        self._code_paint_jobs.append(job)
+        self._start_code_paint()
+
+    def _stream_code_rows(self, source: str, language: str) -> Iterator[list[tuple[str, str | None, bool]]]:
+        """按行吐出彩色片段：`highlight_code` 的流式版，切行与取色的规矩跟它一模一样。"""
+        from pygments import lex
+        from pygments.token import Token
+
+        colors = code_style_colors()
+        lexer = code_lexer_for(language)
+        if lexer is None or not colors or not source.strip():
+            for line in source.splitlines() or [""]:
+                yield [(line, None, False)] if line else []
+            return
+
+        row: list[tuple[str, str | None, bool]] = []
+        for token, value in lex(source, lexer):
+            if not value:
+                continue
+            color = colors.get(token)
+            bold = token in Token.Generic.Heading or token in Token.Generic.Strong
+            pieces = value.split("\n")
+            for index, piece in enumerate(pieces):
+                if index:
+                    yield row
+                    row = []
+                if piece:
+                    row.append((piece, color, bold))
+        yield row
+
+    def _start_code_paint(self) -> None:
+        if self._code_painting or not self._code_paint_jobs:
+            return
+        self._code_painting = True
+        QtCore.QTimer.singleShot(0, self._paint_next_code_rows)
+
+    def _paint_next_code_rows(self) -> None:
+        self._code_painting = False
+        document = self.view.document()
+        while self._code_paint_jobs and not self._code_job_live(self._code_paint_jobs[0], document):
+            self._code_paint_jobs.pop(0)
+        if not self._code_paint_jobs:
+            return
+        job = self._code_paint_jobs[0]
+        stop = min(len(job.positions), job.next + self._CODE_PAINT_ROWS)
+        batch: list[list[tuple[str, str | None, bool]]] = []
+        while len(batch) < stop - job.next:
+            row = next(job.rows, None)
+            if row is None:
+                break
+            batch.append(row)
+        self._paint_code_rows(job.document, job.positions[job.next : stop], batch, job.base)
+        job.next = stop
+        if job.next >= len(job.positions):
+            self._code_paint_jobs.pop(0)
+        self._start_code_paint()
+
+    def _code_job_live(self, job: _CodeJob, document: QtGui.QTextDocument) -> bool:
+        """这块代码还在原位吗（切会话会把文档清掉，排队上色的位置就作废了）。"""
+        if job.document is not document or not job.positions:
+            return False
+        block = document.findBlock(job.positions[0])
+        if not block.isValid():
+            return False
+        mark = block.userData()
+        return isinstance(mark, _CodeMark) and mark.fence_id == job.anchor
 
     def _insert_html(self, markup: str) -> None:
         if not markup.strip():
@@ -6040,6 +6548,8 @@ class ChatPanel(QtWidgets.QWidget):
         """
         QtCore.QTimer.singleShot(0, self._place_msg_bars)
         QtCore.QTimer.singleShot(0, self._place_sticky)
+        if self.view.verticalScrollBar().maximum() <= 0:
+            self._hide_jump()
         if self._at_true_end():
             self._follow = True
             self._hide_jump()
@@ -6350,11 +6860,11 @@ class ChatPanel(QtWidgets.QWidget):
         if self._streaming:
             self.end_assistant()
         self._interrupted = True
-        self._settle_running_tools("已停止")
+        self._settle_running_tools("stopped")
         if already_stopped:
             return
         markup = "<span style='color:rgba(255,255,255,120); font-size:11px;'>已停止</span>"
-        self._insert_html(markup)
+        self._insert_before_bar(markup)
         self._note_line(markup)
 
     def append_review_summary(self, text: str) -> None:
@@ -6394,7 +6904,7 @@ class ChatPanel(QtWidgets.QWidget):
         其实那个引擎进程已经没了，一个字都不会再来（2026-10-26 就是这样）。
         """
         running = bool(self._tool_started)
-        self._settle_running_tools("没跑完")
+        self._settle_running_tools("unfinished")
         if not (running or self._streaming or self._assistant_pending or self._busy):
             return
         if self._interrupted:
@@ -6405,7 +6915,7 @@ class ChatPanel(QtWidgets.QWidget):
             self.end_assistant()
         self.set_provider_wait("")
         markup = f"<span style='color:rgba(255,255,255,120); font-size:11px;'>{html.escape(reason)} · 这一轮没跑完</span>"
-        self._insert_html(markup)
+        self._insert_before_bar(markup)
         self._note_line(markup)
 
     def set_busy(self, busy: bool) -> None:
@@ -6715,6 +7225,44 @@ class ChatPanel(QtWidgets.QWidget):
         item = next((held for held in self._attachments if held["name"] == name), None)
         if item is not None:
             self._drop_attachment(item)
+        self._mark_attachment_undelivered(name)
+
+    def _mark_attachment_undelivered(self, name: str) -> None:
+        """气泡里那条当场标成「没送达」：它已经画成发出去了，光撤待发条上的那一条不够。
+
+        点一下把文件放回输入框（`#attach:N`），重发就是再按一次发送——引擎没收下的原因
+        多半是网络或大小限制，重新交一遍是最短的补救。
+        """
+        for msg in reversed(self._msgs):
+            for held, block in msg.get("attach_rows") or ():
+                if held != name or not block.isValid():
+                    continue
+                item = next(
+                    (it for it in msg.get("attachments") or () if it.get("name") == name), None
+                )
+                if item is None:
+                    return
+                slot = len(self._attach_retry)
+                self._attach_retry.append(item)
+                cursor = QtGui.QTextCursor(block)
+                cursor.movePosition(QtGui.QTextCursor.MoveOperation.EndOfBlock)
+                cursor.insertHtml(
+                    f"<span style='color:#9aa4b2;'> · </span>"
+                    f"<a href='#attach:{slot}' style='color:#ff9a9a; text-decoration:none;'>"
+                    f"没送达 · 点一下放回输入框</a>"
+                )
+                return
+
+    def _retry_attachment(self, slot: int) -> None:
+        """「没送达」那一条点回来：文件放回待发条，再按一次发送就是重发。"""
+        if not 0 <= slot < len(self._attach_retry):
+            return
+        item = self._attach_retry[slot]
+        if item is None:
+            return
+        self._attach_retry[slot] = None
+        if not any(held is item for held in self._attachments):
+            self._push_attachment(item)
 
     def _clear_attachments(self) -> None:
         for chip in self._attach_chips:
@@ -6821,6 +7369,15 @@ class ChatPanel(QtWidgets.QWidget):
             else QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
+    def _stop_allowed(self) -> bool:
+        """按停得是一次独立的动作：双击把第二下带进来、长按回车的重复键都不算。
+
+        判据是「离上一次真的发出去过了多久」——Qt 双击间隔之内来的那一下，按的是同一个手势，
+        不是「刚发出去就立刻叫停」。（刚发就停这件事本身界面做不到，也没人想这么干。）
+        """
+        interval = QtWidgets.QApplication.doubleClickInterval() / 1000.0
+        return time.monotonic() - self._submitted_at >= max(0.3, interval)
+
     def _emit(self) -> None:
         message = self.input.toPlainText().strip()
         attachments = list(self._attachments)
@@ -6829,7 +7386,7 @@ class ChatPanel(QtWidgets.QWidget):
                 self._stop_turn()
             elif message or attachments:
                 self._enqueue(message, attachments)
-            else:
+            elif self._stop_allowed():
                 self._stop_turn()
             return
         if self._rewind_waiting:
@@ -6840,6 +7397,7 @@ class ChatPanel(QtWidgets.QWidget):
         self.input.clear()
         self._sync_send_button()
         self._clear_attachments()
+        self._submitted_at = time.monotonic()
         self.append_user(message, attachments)
         if attachments:
             self.attachment_picked.emit(attachments)
@@ -6887,6 +7445,9 @@ class ChatPanel(QtWidgets.QWidget):
             if remembered:
                 recorder.preload(remembered)
             self._recorder = recorder
+            app = QtGui.QGuiApplication.instance()
+            if isinstance(app, QtGui.QGuiApplication):
+                app.applicationStateChanged.connect(self._on_app_state_changed)
             self._voice_prefs = voice_input_prefs
         except Exception:  # noqa: BLE001
             logger.warning("[语音] 录音器起不来", exc_info=True)
@@ -7000,6 +7561,46 @@ class ChatPanel(QtWidgets.QWidget):
         style.unpolish(self._inputbox)
         style.polish(self._inputbox)
 
+    def _voice_active(self) -> bool:
+        """这一句还在不在录：球在录，或者录音器还在攒，任一条成立就算。
+
+        识别结果回来那一拍会把球改回空闲，单看球就会把正在录的这段丢掉。
+        """
+        if self._voice_orb.state() == STATE_RECORDING:
+            return True
+        recorder = self._recorder
+        return recorder is not None and recorder.collecting
+
+    def _on_orb_pressed(self) -> None:
+        """球按下去：正在想上一句就不接；上一句留下的半截先丢掉再开新的。
+
+        不先 cancel 就 start，`_pcm.clear()` 会把已经说出口的半截静默吞掉。
+        """
+        state = self._voice_orb.state()
+        if state == STATE_THINKING:
+            return
+        recorder = self._recorder
+        if recorder is not None and state != STATE_RECORDING and recorder.collecting:
+            recorder.cancel()
+        self._voice_hold_start()
+
+    def _abandon_recording(self) -> None:
+        """失活或者收起：这段录音不要了，话筒关掉、球回空闲，缓冲丢掉不发。"""
+        if not self._voice_active():
+            return
+        recorder = self._recorder
+        if recorder is not None:
+            recorder.cancel()
+        self._hold_armed = False
+        self._hold_lost_at = 0.0
+        self._voice_orb.set_state(STATE_IDLE)
+
+    @QtCore.Slot(QtCore.Qt.ApplicationState)
+    def _on_app_state_changed(self, state: QtCore.Qt.ApplicationState) -> None:
+        """整个程序退到后台（Alt-Tab 出去）：松手事件收不到，话筒不能一直开着。"""
+        if state == QtCore.Qt.ApplicationState.ApplicationInactive:
+            self._abandon_recording()
+
     def _voice_hold_start(self) -> None:
         recorder = self._recorder
         if recorder is None:
@@ -7029,7 +7630,7 @@ class ChatPanel(QtWidgets.QWidget):
 
     def _voice_hold_end(self) -> None:
         recorder = self._recorder
-        if recorder is None or self._voice_orb.state() != STATE_RECORDING:
+        if recorder is None or not self._voice_active():
             return
         pcm = recorder.stop()
         if pcm is None:
@@ -7069,14 +7670,29 @@ class ChatPanel(QtWidgets.QWidget):
 
     @QtCore.Slot(str)
     def _on_voice_failed(self, message: str) -> None:
+        recorder = self._recorder
+        if recorder is not None and recorder.has_audio:
+            self.show_notice("voice-input", message or "麦克风出了问题", ttl_ms=6000, level="warn")
+            return
         self._voice_flash(message or "麦克风用不了")
 
     @QtCore.Slot(str)
     def _on_voice_device_lost(self, replacement: str) -> None:
         """正在用的麦克风拔了/断开了：录音器已经自己回退，这里只告诉人一声。"""
         if replacement:
-            self.show_notice("voice-input", f"麦克风断开了，已经换到「{replacement}」", ttl_ms=6000, level="warn")
+            recorder = self._recorder
+            tail = "；已经录到的松手就发" if recorder is not None and recorder.has_audio else ""
+            self.show_notice(
+                "voice-input",
+                f"麦克风断开了，已经换到「{replacement}」{tail}",
+                ttl_ms=6000,
+                level="warn",
+            )
         else:
+            recorder = self._recorder
+            if recorder is not None and recorder.has_audio:
+                self.show_notice("voice-input", "麦克风断开了，已经录到的松手就发", ttl_ms=8000, level="warn")
+                return
             self.show_notice("voice-input", "麦克风断开了，现在没有能用的录音设备", ttl_ms=8000, level="error")
             self._voice_orb.set_state(STATE_ERROR)
 
@@ -7091,7 +7707,8 @@ class ChatPanel(QtWidgets.QWidget):
         if not text:
             self._voice_flash("这句没听清，再说一次")
             return
-        self._voice_orb.set_state(STATE_IDLE)
+        if self._voice_orb.state() != STATE_RECORDING:
+            self._voice_orb.set_state(STATE_IDLE)
         if self._busy:
             if self._streaming:
                 self.end_assistant()
@@ -7232,7 +7849,7 @@ class ChatPanel(QtWidgets.QWidget):
         """松开：事件说松了就收。收到松开就不用再靠定时器兜底了。"""
         self._hold_armed = False
         self._hold_lost_at = 0.0
-        if self._voice_orb.state() == STATE_RECORDING:
+        if self._voice_active():
             self._voice_hold_end()
 
     def _hold_watch(self) -> None:
@@ -7245,7 +7862,7 @@ class ChatPanel(QtWidgets.QWidget):
         3. 所以再加一道纯时间的上限：正常人一口气说不到两分钟，
            到了还没收就一定有东西丢了，不能让它一直开着话筒。
         """
-        if not self._hold_armed or self._voice_orb.state() != STATE_RECORDING:
+        if not self._hold_armed or not self._voice_active():
             self._hold_lost_at = 0.0
             return
         now = time.monotonic()
@@ -7432,6 +8049,9 @@ class ChatPanel(QtWidgets.QWidget):
         if hasattr(self, "_sidebar_button"):
             self._apply_sidebar()
         self._place_jump()
+        fit_timer = getattr(self, "_fit_timer", None)
+        if fit_timer is not None:
+            fit_timer.start(60)
         QtCore.QTimer.singleShot(0, self._refit_user_lines)
         QtCore.QTimer.singleShot(0, self._place_msg_bars)
         QtCore.QTimer.singleShot(0, self._place_sticky)
@@ -7712,11 +8332,15 @@ class ChatPanel(QtWidgets.QWidget):
     def _register_element(self, block: QtGui.QTextBlock) -> None:
         mark = block.userData()
         if isinstance(mark, _CodeMark):
-            first = block
-            while isinstance(first.previous().userData(), _CodeMark):
-                first = first.previous()
+            prev = block.previous()
+            prev_mark = prev.userData()
+            if isinstance(prev_mark, _CodeMark) and prev_mark.fence_id == mark.fence_id:
+                return
+            first = self.view.document().findBlock(mark.fence_id)
+            if not first.isValid():
+                return
             self._element_button(
-                ("code", first.position()),
+                ("code", mark.fence_id),
                 "copy",
                 tool_tr("assistant.tool.copyCode"),
                 lambda target=first: self._copy_code_run(target),
@@ -8669,7 +9293,7 @@ class ChatPanel(QtWidgets.QWidget):
         if not source:
             return
         path, diff = source
-        stats = count_diff_line_stats(diff)
+        stats = count_diff_line_stats(strip_diff_file_headers(strip_ansi(diff)))
         window = file_preview.DiffPreviewWindow(
             self,
             path or "完整 diff",
@@ -8802,6 +9426,9 @@ class ChatPanel(QtWidgets.QWidget):
                 ):
                     if event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
                         return super().eventFilter(obj, event)
+                    # 按住回车不放开：重复键不是「再发一次」，更不是「停止」。
+                    if event.isAutoRepeat():
+                        return True
                     self._emit()
                     return True
                 if self._is_paste_key(event):
@@ -8903,6 +9530,7 @@ class ChatPanel(QtWidgets.QWidget):
         super().closeEvent(event)
 
     def hideEvent(self, event: QtGui.QHideEvent) -> None:  # noqa: N802
+        self._abandon_recording()
         self._save_geometry()
         super().hideEvent(event)
 

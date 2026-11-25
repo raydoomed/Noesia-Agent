@@ -28,6 +28,7 @@ from agent.memory_manager_tools import (inject_memory_provider_tools, memory_pro
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
 from agent.skill_commands import extract_user_instruction_from_skill_message
 from noesia_constants import noesia_home_key
+from tools.budget_config import budget_for_context_window
 from tools.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
 
@@ -233,6 +234,10 @@ class MemoryManager:
         # The profile ``initialize_all`` bound the providers to; tool calls must come from it (#140058).
         self._bound_scope: Optional[dict[str, Any]] = None
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
+        # ``initialize_all`` failures (name, error), surfaced by initialize_for_agent (#A16-5).
+        self._init_failures: list[tuple[str, str]] = []
+        # Context-independent recall ceiling recorded by ``add_provider``; None = opt-in spill budget.
+        self._recall_ceiling: Optional[int] = None
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
                        providers: Optional[list[MemoryProvider]] = None, exc_info: bool = False) -> list[Any]:
@@ -292,7 +297,10 @@ class MemoryManager:
             spill_config = get_spill_config()
             if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
-                spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
+                # set_context_length narrows it to the model's own budget once that is known.
+                spill_config["max_chars"] = max(spill_config["max_chars"],
+                                                budget_for_context_window(None).default_result_size)
+                self._recall_ceiling = int(spill_config["max_chars"])
             self._external_prefetch_spill_config = spill_config
             self._has_external = True
 
@@ -326,6 +334,20 @@ class MemoryManager:
 
         logger.info("Memory provider '%s' registered (%d tools)", provider.name, len(schemas))
 
+    def set_context_length(self, context_length: Any) -> None:
+        """Bound replayed recall by the model's own context budget (#A16-7): the context-independent
+        ceiling is ~25k tokens of every-turn replay, which alone can force compression on a small model.
+        An unknown length restores the ceiling; an opt-in ``prefetch_spill_enabled`` budget is never
+        touched (no ceiling was recorded for it)."""
+        config = self._external_prefetch_spill_config
+        if not config or self._recall_ceiling is None:
+            return
+        if not isinstance(context_length, int) or context_length <= 0:
+            config["max_chars"] = self._recall_ceiling
+            return
+        config["max_chars"] = min(self._recall_ceiling,
+                                  budget_for_context_window(context_length).default_result_size)
+
     @property
     def providers(self) -> list[MemoryProvider]:
         return list(self._providers)
@@ -351,6 +373,7 @@ class MemoryManager:
         clean_query = _redact_for_provider(clean_query)
         parts = self._each_provider(
             "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
+            level=logging.WARNING,
         )
         return "\n\n".join(p for p in parts if p and p.strip())
 
@@ -508,7 +531,7 @@ class MemoryManager:
         try:
             fn()
         except Exception as e:  # pragma: no cover - fn guards internally
-            logger.debug("Inline memory background task failed: %s", e)
+            logger.warning("Inline memory background task failed, this turn's memory work is lost: %s", e)
 
     def _call_unless_stalled(self, provider: MemoryProvider, call: Callable[[], Any]) -> None:
         """Run a background provider call unless _BACKGROUND_GATE skips it (the provider has stuck calls);
@@ -543,7 +566,14 @@ class MemoryManager:
 
     def _forget_background_future(self, future: Future) -> None:
         with self._sync_executor_lock:
-            self._background_futures.pop(future, None)
+            kind = self._background_futures.pop(future, None)
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            logger.warning(
+                "Memory %s task failed, this turn's memory work is lost: %s", kind or "background", exc
+            )
 
     def flush_pending(self, timeout: Optional[float] = None) -> bool:
         """Block until queued sync/prefetch work has drained (False on timeout).
@@ -723,7 +753,10 @@ class MemoryManager:
                     parts.append(result)
                 checkpoint_succeeded = checkpoint_succeeded or is_checkpoint_provider
             except Exception as e:
-                logger.debug("Memory provider '%s' on_pre_compress failed: %s", provider.name, e)
+                logger.warning(
+                    "Memory provider '%s' on_pre_compress failed, its block is skipped for this compress: %s",
+                    provider.name, e,
+                )
                 if require_checkpoint and is_checkpoint_provider:
                     raise
         if require_checkpoint and not checkpoint_succeeded:
@@ -824,7 +857,7 @@ class MemoryManager:
                     mirrored_action, content = "replace", str(after or "")
                 self.on_memory_write(mirrored_action, target, content, metadata=metadata)
             except Exception as e:
-                logger.debug("notify_memory_tool_write failed for op %s: %s", action, e)
+                logger.warning("notify_memory_tool_write failed for op %s: %s", action, e, exc_info=True)
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
         if not self._owner_allows("on_delegation"):
@@ -909,10 +942,16 @@ class MemoryManager:
         warning sink) tells the user this profile now runs without it."""
         before = [p for p in self._providers if p.name != "builtin"]
         self.initialize_all(**kwargs)
+        failed = dict(self._init_failures)
         for provider in (p for p in before if not any(p is kept for kept in self._providers)):
-            message = (f"⚠ Memory provider {provider.name!r} is disabled for this profile: it handed out the "
-                       "provider instance another profile already uses. Built-in memory still works; the "
-                       "operator can see why with `noesia logs errors`.")
+            if provider.name in failed:
+                message = (f"⚠ Memory provider {provider.name!r} failed to start ({failed[provider.name]}) and is "
+                           "disabled for this session. Built-in memory still works; the operator can see the "
+                           "traceback in `noesia logs errors`.")
+            else:
+                message = (f"⚠ Memory provider {provider.name!r} is disabled for this profile: it handed out the "
+                           "provider instance another profile already uses. Built-in memory still works; the "
+                           "operator can see why with `noesia logs errors`.")
             (say or logger.warning)(message)
         return self._has_external
 
@@ -923,8 +962,20 @@ class MemoryManager:
             kwargs["noesia_home"] = str(get_noesia_home())
         self._bound_scope = bound_scope(kwargs["noesia_home"], kwargs.get("agent_identity"))
         # One instance, one profile: never rebind an instance another profile's manager bound (#140058).
+        self._init_failures = []
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["noesia_home"]):
                 self._drop_provider(provider)
+                continue
+            # A provider that cannot start is not "active" (#A16-5): drop it, so this session advertises
+            # no tools for it and initialize_for_agent can say so instead of logging "activated".
+            try:
+                provider.initialize(session_id=session_id, **kwargs)
+            except Exception as e:
+                logger.warning("Memory provider '%s' initialize failed; disabled for this session: %s",
+                               provider.name, e, exc_info=True)
+                self._init_failures.append((provider.name, str(e) or type(e).__name__))
+                self._drop_provider(provider)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
-                            level=logging.WARNING)
+                            level=logging.WARNING,
+                            providers=[p for p in self._providers if p.name == "builtin"])

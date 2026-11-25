@@ -120,6 +120,7 @@ set_runtime_i18n_locale("zh")
 import PySide6.QtCore as QtCore
 import PySide6.QtGui as QtGui
 import PySide6.QtNetwork as QtNetwork
+import PySide6.QtMultimedia as QtMultimedia
 import PySide6.QtWidgets as QtWidgets
 
 QT_BINDING = "PySide6"
@@ -227,6 +228,30 @@ from app.window_geometry import (
 WM_NCHITTEST = 0x0084
 HTTRANSPARENT = -1
 
+HIT_SAMPLE_SIZE = QtCore.QSize(32, 24)
+HIT_SAMPLE_TOLERANCE = 32
+
+
+def _hit_sample(image: QtGui.QImage) -> bytes:
+    if image is None or image.isNull():
+        return b""
+    small = image.scaled(
+        HIT_SAMPLE_SIZE,
+        QtCore.Qt.AspectRatioMode.IgnoreAspectRatio,
+        QtCore.Qt.TransformationMode.FastTransformation,
+    )
+    if small.format() != QtGui.QImage.Format.Format_Alpha8:
+        small = small.convertToFormat(QtGui.QImage.Format.Format_Alpha8)
+    return bytes(small.constBits())
+
+
+def _hit_changed(cached: bytes | None, image: QtGui.QImage) -> bool:
+    current = _hit_sample(image)
+    if cached is None or len(cached) != len(current):
+        return True
+    changed = sum(1 for old, new in zip(cached, current) if abs(old - new) > HIT_SAMPLE_TOLERANCE)
+    return changed * 12 > len(current)
+
 
 def same_workspace(current: object, target: str) -> bool:
     """两个目录是不是同一个（Windows 大小写/斜杠/相对写法都算同一个）。"""
@@ -256,6 +281,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
 
     def __init__(self, image_path: Path, floating_cfg, idle_video: Path | None = None) -> None:
         flags = QtCore.Qt.WindowType.Tool | QtCore.Qt.WindowType.FramelessWindowHint
+        flags |= QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
         if floating_cfg.always_on_top:
             flags |= QtCore.Qt.WindowType.WindowStaysOnTopHint
         super().__init__(None, flags)
@@ -267,11 +293,14 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self._engine_ready = False
 
         self._pixmap = QtGui.QPixmap(str(image_path)) if image_path.is_file() else QtGui.QPixmap()
-        if self._pixmap.isNull():
+        self._image_missing = self._pixmap.isNull()
+        if self._image_missing:
             self._pixmap = QtGui.QPixmap(320, 480)
             self._pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+            self._aspect = 1.333
+        else:
+            self._aspect = self._pixmap.height() / self._pixmap.width() if self._pixmap.width() else 1.333
         self._scale = 0.5
-        self._aspect = (self._pixmap.height() / self._pixmap.width()) if self._pixmap.width() else 1.333
         self._default_size = fit_width(DEFAULT_WIDTH, self._aspect)
         self._max_size = fit_width(self._pixmap.width() * self._scale, self._aspect)
         self.setMinimumSize(MIN_WIDTH, round(MIN_WIDTH * self._aspect))
@@ -284,6 +313,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self._drag_offset: QtCore.QPoint | None = None
         self._hit_region: QtGui.QRegion | None = None
         self._hit_size: tuple[int, int] | None = None
+        self._hit_sample: bytes | None = None
         self._hit_timer = QtCore.QTimer(self)
         self._hit_timer.setSingleShot(True)
         self._hit_timer.timeout.connect(self._rebuild_hit_region)
@@ -321,6 +351,10 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self.boot_splash = None
         self._history_asked = False
         self._restore_geometry()
+        app = QtWidgets.QApplication.instance()
+        if isinstance(app, QtGui.QGuiApplication):
+            app.screenRemoved.connect(self._on_screens_changed)
+            app.primaryScreenChanged.connect(self._on_screens_changed)
 
         self._frame: QtGui.QImage | None = None
         self._painted_frame: QtGui.QImage | None = None
@@ -332,6 +366,8 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self._streamer = None
         self._pending_speech = ""
         self._speech_seq = 0
+        self._avatar_retry_left = 0
+        self._avatar_retry_text = ""
         self._last_user_text = ""
         self._interactive_shown = False
         self._hidden = False
@@ -359,14 +395,18 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self._sending_attachments: list = []
         if idle_video is not None:
             self.idle_player = IdleVideoPlayer(idle_video, self)
-            self.idle_player.set_target_size(self.size())
+            self.idle_player.set_target_size(self.size() * self.devicePixelRatioF())
             self.idle_player.frame_ready.connect(self._on_video_frame)
             timer = QtCore.QTimer(self)
             timer.setInterval(33)
             timer.timeout.connect(self._paint_latest_frame)
             timer.start()
             self._paint_timer = timer
-            self.idle_player.failed.connect(lambda msg: say(f"[待机视频] {msg}"))
+            self.idle_player.failed.connect(
+                lambda msg: self.show_notice_later(
+                    "avatar_idle_video", f"待机画面放不出来：{msg}", level="warn"
+                )
+            )
 
 
     def _screen_limit(self) -> QtCore.QRect:
@@ -376,15 +416,21 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
 
     @staticmethod
     def _on_some_screen(rect) -> bool:
-        """这块区域跟**任意一块**屏相交就算在屏幕内。
+        """这块区域跟**任意一块**屏的交集面积够大（≥ 本区域的 1/4）才算在屏幕内。
 
         只比「当前屏」不行：窗口还没 show 时 `self.screen()` 就是主屏，放在副屏上的位置
         必然不与主屏相交，于是每次启动都被判成「屏幕外」拉回主屏——顺手再把主屏坐标
-        写回存档，副屏位置永久丢掉。"""
+        写回存档，副屏位置永久丢掉。之所以要「够大」而不是「相交」：只剩十来个像素压在
+        屏边时还原到屏外，用户看不到窗口，会以为程序没起来。"""
         screens = QtWidgets.QApplication.screens()
         if not screens:
             return True
-        return any(screen.availableGeometry().intersects(rect) for screen in screens)
+        area = rect.width() * rect.height()
+        visible = max(
+            (screen.availableGeometry().intersected(rect) for screen in screens),
+            key=lambda part: part.width() * part.height(),
+        )
+        return visible.width() * visible.height() * 4 >= area
 
     def _max_height(self) -> int:
         """高度上限＝能拖到的最大尺寸的高度（窗口宽度最大就是这个尺寸，按比例算下来也一样）。"""
@@ -401,6 +447,10 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             area.x() + (area.width() - self.width()) // 2,
             area.y() + (area.height() - self.height()) // 2,
         )
+
+    def _on_screens_changed(self, _screen=None) -> None:
+        if not self._on_some_screen(self.frameGeometry()):
+            self._center_on_screen()
 
     def reset_size(self) -> None:
         """恢复默认大小并回到屏幕中央（菜单里用）。"""
@@ -487,6 +537,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         toggle = menu.addAction("隐藏" if self.isVisible() else "显示", self.toggle_visible)
         toggle.setEnabled(bool(getattr(self, "_revealed", True)))
         menu.addAction("恢复默认大小", self.reset_size)
+        menu.addAction("回到屏幕中央", self._center_on_screen)
         menu.addSeparator()
         menu.addAction("退出 Noesia Agent", self.quit_app)
         return menu
@@ -731,6 +782,15 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         if self.chat_panel is not None:
             self.chat_panel.speech_done()
 
+    def _on_voice_mode_changed(self, mode: str) -> None:
+        """换语音档位：清提示，非互动档立刻停播并挂断（别让预热中的会话继续按秒计费）。"""
+        self._voice_ok()
+        if mode == "interactive":
+            return
+        self._stop_voice()
+        if self._avatar is not None:
+            self._avatar.hangup()
+
     def _voice_stopped(self) -> None:
         """被 stop() 打断（换句/新消息/中断）：这条路径不该在"开始念"时触发，出问题看这行日志。"""
         logger.info("[语音] stopped 触发收回画面")
@@ -755,6 +815,12 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             logger.info("[数字人] 云端回传 视频 %d 帧 / 音频 %d 帧（%.1f 秒，含静音段），这一句实际结束时长为 %.1f 秒",
                         avatar.frames_since_speak, avatar.audio_frames,
                         avatar.audio_frames * 0.01, avatar.audio_seconds)
+            if avatar.frames_since_speak == 0 and avatar.audio_seconds >= 1.5:
+                logger.warning("[数字人] 这一句回了 %.1f 秒音频但一帧视频都没有，判定为只回音频",
+                               avatar.audio_seconds)
+                self.show_notice_later("avatar_no_video", "数字人画面没出来，已切回待机", level="warn")
+                avatar.hangup()
+                return
             if not self._reset_sent:
                 self._reset_sent = True
                 avatar.baseline_reset()
@@ -803,7 +869,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
     def preload_avatar(self) -> None:
         """语音互动档的预加载：载 dll + 建引擎，约 105ms、0 积分，不建会话。"""
         avatar = self._ensure_avatar()
-        avatar.set_target_size(self.size())
+        avatar.set_target_size(self.size() * self.devicePixelRatioF())
         why = avatar.preload()
         if why:
             self.show_notice_later("avatar", f"互动数字人引擎没载起来：{why}")
@@ -824,6 +890,10 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
                 self.idle_player.pause()
             else:
                 self.idle_player.resume()
+        elif not on:
+            self._frame = None
+            self._hit_size = None
+            self.update()
 
     def _on_avatar_notice(self, text: str) -> None:
         """服务端信令失败（比如复位不被支持）：日志里记一笔，界面上说一句，别静默。
@@ -852,13 +922,17 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         return time.monotonic() < self._avatar_block_until
 
     def _on_avatar_failed(self, message: str) -> None:
-        """互动那边断了：只报一句，不动本地这句朗读——声音还在播，进度条别跟着消失。
+        """互动那边断了：当场收掉本地这句朗读，别让进度条继续假念。
 
         已经切回纯语音/静音了就别再弹（不然界面上留一条已经没意义的旧错误）。
+        说的是半句话掉线：预算里还留一次重连，重连上来把这句从头念一遍。
         """
         from app.chat_panel import _voice_mode
 
         say(f"[数字人] {message}")
+        playing = self._streamer is not None and self._streamer.playing
+        if playing:
+            self._stop_voice()
         if self.chat_panel is None or _voice_mode() != "interactive":
             return
         low = message.lower()
@@ -878,20 +952,52 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
                 self.speaker.speak(pending)
         elif "并发" in message:
             hint = "互动数字人并发已满：上一次会话还没关掉，等十几秒再发一次。"
+        elif playing and self._avatar_retry_left > 0 and self._avatar_retry_text and not self._avatar_blocked():
+            self._avatar_retry_left -= 1
+            self._pending_speech = self._avatar_retry_text
+            hint = "互动数字人掉线了，这句从头重念一遍（正在重连）"
+            QtCore.QTimer.singleShot(1000, self._retry_avatar_warm)
+        elif playing:
+            hint = "互动数字人掉线了：这一句剩下的没念完，下一句会重新连。"
         else:
             hint = "互动数字人没连上：" + message.strip().splitlines()[0][:80]
         self._warm_idle.stop()
         self.chat_panel.show_notice("avatar", hint, level="note")
 
-    def _flush_pending_speech(self) -> None:
-        """会话刚就绪：把等着的那句话接上念。"""
-        if not self._pending_speech:
+    def _retry_avatar_warm(self) -> None:
+        """掉线重连：还欠着一句（`_pending_speech`）就重建会话，就绪时自动接着念。"""
+        if not self._pending_speech or self._avatar is None:
             return
+        from app.chat_panel import _voice_mode
+
+        if _voice_mode() != "interactive":
+            return
+        self._avatar.warm()
+        self._warm_idle.start()
+
+    def _flush_pending_speech(self) -> None:
+        """会话刚就绪：把等着的那句话接上念；中途换过档就按当前档位处理，别照样出声。"""
+        if not self._pending_speech:
+            if self._avatar is not None and self._avatar.state == "ready":
+                logger.info("[数字人] 预热完成但已经没有要念的话，当场挂断（别空转计费）")
+                self._avatar.hangup()
+            return
+        from app.chat_panel import _voice_mode
+
+        mode = _voice_mode()
         text, self._pending_speech = self._pending_speech, ""
         if self.chat_panel is not None:
             self.chat_panel.clear_status_notice("avatar")
         self._avatar_idle.stop()
-        self._start_interactive(text)
+        if mode == "interactive":
+            self._start_interactive(text)
+            return
+        self._show_avatar(False)
+        if self._avatar is not None and self._avatar.state == "ready":
+            logger.info("[数字人] 已经不是互动档了，刚建好的会话当场挂断（别空转计费）")
+            self._avatar.hangup()
+        if mode == "plain":
+            self.speaker.speak(text)
 
     def _speak_reply(self, text: str) -> None:
         """按输入框那个三档开关决定怎么念；互动档失败就退回纯语音，别这轮没声音。"""
@@ -901,9 +1007,29 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         clean = speakable(text)
         if not clean or not any(ch.isalnum() for ch in clean):
             logger.info("[语音] 这句没有能念的内容（只有表情/符号/附件/代码），跳过朗读")
+            if self.chat_panel is not None:
+                self.chat_panel.show_notice(
+                    "speech",
+                    "[语音] 这条没有能念的字（整段是代码/符号/附件），跳过朗读",
+                    ttl_ms=4000,
+                    level="note",
+                )
             return
 
         mode = _voice_mode()
+        if mode == "interactive":
+            from app import avatar_prefs
+
+            if avatar_prefs.current().get("provider") != "vidu":
+                logger.info("[数字人] 当前 provider 不是 vidu，不走互动")
+                self.show_notice_later(
+                    "avatar_provider_unsupported", "这家数字人还没接，已切回纯语音", level="warn")
+                mode = "plain"
+            elif QtMultimedia.QMediaDevices.defaultAudioOutput().isNull():
+                logger.info("[数字人] 没有可用的音频输出设备，不走互动")
+                self.show_notice_later(
+                    "avatar_no_output", "打不开音频输出设备，听不到声音，已切回纯语音", level="warn")
+                mode = "plain"
         if mode != "interactive" or self._avatar_blocked():
             logger.info("[语音] 走纯语音链路（档位 %s，互动档冷却=%s）", mode, self._avatar_blocked())
             if mode == "interactive" and self.chat_panel is not None:
@@ -911,6 +1037,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             self.speaker.speak(clean)
             return
         avatar = self._ensure_avatar()
+        self._avatar_retry_left = 1
         panel = self.chat_panel
         if avatar.state != "ready":
             if panel is not None:
@@ -937,10 +1064,14 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         if self.chat_panel is not None:
             self.chat_panel.clear_status_notice("avatar")
         self._warm_idle.stop()
-        if self.chat_panel is not None:
+        from app.chat_panel import _voice_mode
+
+        mode = _voice_mode()
+        if self.chat_panel is not None and mode != "muted":
             self.chat_panel.show_notice("avatar", "互动数字人没连上，这句先用纯语音念。", level="note")
         self._show_avatar(False)
-        self.speaker.speak(text)
+        if mode != "muted":
+            self.speaker.speak(text)
 
     def _start_interactive(self, text: str) -> None:
         """会话已就绪：启动定速推帧 + 边合成边播。"""
@@ -982,6 +1113,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         from app.speech_speaker import speakable
 
         clean = speakable(text)
+        self._avatar_retry_text = clean
         avatar.say_action(self._last_user_text)
         avatar.say_text(clean)
         logger.info("[语音] 走互动链路：%d 字（预计 %d 秒 ≈ %d 积分）",
@@ -1275,7 +1407,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             self.chat_panel.session_rename_requested.connect(self.rename_session)
             self.chat_panel.session_pin_requested.connect(self.pin_session)
             self.chat_panel.session_delete_requested.connect(self.delete_session)
-            self.chat_panel.voice_mode_changed.connect(lambda _mode: self._voice_ok())
+            self.chat_panel.voice_mode_changed.connect(self._on_voice_mode_changed)
             self.speaker.preparing.connect(self.chat_panel.speech_preparing)
             panel = self.chat_panel
             self.speaker.started.connect(lambda _text: panel.speech_playing())
@@ -1706,6 +1838,9 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
                 if text and not payload.get("response_previewed"):
                     panel.show_interim(text)
                 panel.clear_status_notice("turn")
+            warning = str(payload.get("warning") or "").strip()
+            if warning and str(payload.get("status") or "") != "error":
+                panel.show_notice("turn", warning, level="warn")
             panel.end_assistant()
             panel.set_busy(False)
             panel.flush_queue()
@@ -2279,8 +2414,10 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
 
     def _on_video_frame(self, image: QtGui.QImage) -> None:
         """显示区的新一帧（已抠像、带 alpha）。待机视频和互动数字人共用这一条。"""
+        image.setDevicePixelRatio(self.devicePixelRatioF())
         self._frame = image
-        if self._hit_size != (self.width(), self.height()):
+        if self._hit_size != (self.width(), self.height()) or _hit_changed(self._hit_sample, image):
+            self._hit_size = None
             self._rebuild_hit_region()
 
     @QtCore.Slot()
@@ -2355,19 +2492,18 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self._sync_chat_anchor()
         self._hit_timer.start(120)
         if self.idle_player is not None:
-            self.idle_player.set_target_size(self.size())
+            self.idle_player.set_target_size(self.size() * self.devicePixelRatioF())
         if self._avatar is not None:
-            self._avatar.set_target_size(self.size())
+            self._avatar.set_target_size(self.size() * self.devicePixelRatioF())
 
     def _rebuild_hit_region(self) -> None:
-        """按当前画面（视频帧优先）重算「点得中」的轮廓；算不出来就整块都能点。
+        """按当前画面（视频帧优先）重算「点得中」的轮廓。
 
-        按网格抠轮廓要几万次 `QRegion.united`，尺寸没变就别重算——同一个尺寸反复算，
-        缩放时界面就被拖住了。
+        按网格抠轮廓要几万次 `QRegion.united`，所以结果缓存复用：尺寸没变、画面内容
+        也没变（缩略 alpha 比过）就直接返回；内容变了的路径会先把 `_hit_size` 清掉再进来，
+        所以人物挪位、换成互动画面之后轮廓照样重算，不会一直用旧的那张。
         """
         size = (self.width(), self.height())
-        if self._hit_size == size:
-            return
         source = self._frame if (self._frame is not None and not self._frame.isNull()) else self._pixmap
         if isinstance(source, QtGui.QPixmap):
             image = source.toImage()
@@ -2375,11 +2511,11 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             image = source
         else:
             image = QtGui.QImage()
-        region = hit_region(image, self.size())
-        self._hit_region = None if region.isEmpty() else region
-        # 没描出轮廓的空结果不许进缓存：缓存键只有尺寸，一旦记下这个尺寸，后来的真帧
-        # 就再也不会重算，整个矩形从此刻起吃掉所有点击（桌面图标、旁边的聊天窗一起中招）。
-        self._hit_size = None if region.isEmpty() else size
+        if self._hit_size == size and not _hit_changed(self._hit_sample, image):
+            return
+        self._hit_region = hit_region(image, self.size())
+        self._hit_size = size
+        self._hit_sample = _hit_sample(image)
 
     def nativeEvent(self, event_type, message):  # noqa: N802 (Qt
         """透明的地方不挡鼠标：点在她身上才算点她，空白处交给下面的窗口（比如桌面图标）。
@@ -3056,6 +3192,9 @@ def main() -> int:
     say(f"[{QT_BINDING}] 悬浮窗已启动：{front}")
     if not front.is_file():
         say(f"[WARN] 形象图不存在，显示空窗口：{front}")
+        window.show_notice_later(
+            "avatar_image", f"形象图片不存在（{front.name}），窗口只能显示空框", level="warn"
+        )
     return app.exec()
 
 

@@ -34,6 +34,8 @@ class _Puller(QtCore.QRunnable):
 
     @QtCore.Slot()
     def run(self) -> None:
+        if not self._owner.alive(self._seq):
+            return
         try:
             for chunk in stream_pcm(self._text):
                 if not self._owner.alive(self._seq):
@@ -279,7 +281,7 @@ class StreamSpeaker(QtCore.QObject):
                     why = "远端静了 %.1fs" % quiet
                 elif dur and elapsed >= dur + 2.0:
                     why = "时间到句长 +2s"
-                elif idle >= 5.0 and elapsed >= 0.5:
+                elif idle >= 1.5 and elapsed >= 0.5:
                     why = "云端断流 %.1fs" % idle
                 if not why and elapsed > 180:
                     why = "合成卡住兜底"

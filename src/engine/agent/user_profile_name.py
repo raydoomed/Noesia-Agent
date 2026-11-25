@@ -24,6 +24,9 @@ _BRACKETS = "「」『』《》\"'“”‘’"
 #: A template placeholder is not a name: ``_(pick something)_``.
 _PLACEHOLDER = re.compile(r"^_\(.*\)_$")
 
+#: Characters a name never carries: a rule written after a colon is prose, not a name.
+_NAME_PUNCT = frozenset("，,。.、;；:：!！?？()（）[]【】{}《》〈〉「」『』\"'“”‘’…—～~\n")
+
 
 def clean_name(value: str) -> str:
     """A name as it is written into the line: no outer quotes, no line breaks, no entry delimiter."""
@@ -35,10 +38,15 @@ def format_name(value: str) -> str:
     return f"Name: 「{clean_name(value)}」"
 
 
+def _is_name_value(value: str) -> bool:
+    """True when the value reads as a name: something there, no punctuation, brackets or quotes."""
+    return bool(value) and not (_NAME_PUNCT & set(value))
+
+
 def is_name_entry(entry: str) -> bool:
     """True when the whole entry is a name line — prose that mentions a name is not one."""
     found = NAME_LINE.match(entry)
-    return bool(found) and found.end() == len(entry)
+    return bool(found) and found.end() == len(entry) and _is_name_value(clean_name(found.group(1)))
 
 
 def profile_name(text: str) -> str:
@@ -46,7 +54,7 @@ def profile_name(text: str) -> str:
     name = ""
     for found in NAME_LINE.finditer(text):
         value = clean_name(found.group(1))
-        if not value or len(value) > 40 or _PLACEHOLDER.match(value):
+        if not _is_name_value(value) or len(value) > 40 or _PLACEHOLDER.match(value):
             continue
         name = value
     return name

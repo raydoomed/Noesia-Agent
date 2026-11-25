@@ -15,6 +15,7 @@ Edge 实测首片 0.48 秒（120 字、20 秒音频），豆包 0.5 秒左右。
 from __future__ import annotations
 
 import array
+import logging
 import re
 import threading
 import time
@@ -24,7 +25,10 @@ import PySide6.QtMultimedia as QtMultimedia
 
 from app.speech_stream import TARGET_RATE, SpeechError, stream_pcm
 
-_CODE_FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+logger = logging.getLogger(__name__)
+
+_CODE_FENCE = re.compile(r"^[ \t]*```.*?(?:^[ \t]*```|\Z)", re.S | re.M)
+_BACKTICK_RUN = re.compile(r"`{2,}")
 _VERIFIER_FOOTER = re.compile(
     r"^[ \t]*\u26a0\ufe0f?\s*(?:文件修改校验器|File-mutation verifier)[:：][^\n]*"
     r"(?:\n[ \t]*\u2022[^\n]*)*",
@@ -51,7 +55,45 @@ _QUOTE = re.compile(r"^[ \t]*>+[ \t]?", re.M)
 _TASK_BOX = re.compile(r"^[ \t]*\[[ xX]\][ \t]+", re.M)
 _LIST_MARK = re.compile(r"^[ \t]*(?:[-*+]|(\d{1,2})[.)])[ \t]+", re.M)
 _RULE_LINE = re.compile(r"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$", re.M)
+_TABLE_SEP = re.compile(r"^[ \t]*\|?[ \t:|-]*-{3,}[ \t:|-]*\|?[ \t]*$", re.M)
 _PIPE = re.compile(r"\|")
+_CJK = re.compile(r"[\u3400-\u9fff]")
+_INDENTED_CODE = re.compile(r"^(?: {4}|\t)\S")
+_BARE_DOMAIN = re.compile(
+    r"(?<![\w.@/])www\.([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)+)(?::\d+)?"
+    r"(?:[/?#][^\s，。！？；：、（）【】「」()\[\]{}<>\"']*)?",
+    re.IGNORECASE,
+)
+_PATH = re.compile(
+    r"(?:[A-Za-z]:[\\/]|(?<![\w.:/\\])[\\/])"
+    r"(?:[^\n，。！？；：、|]*?[\\/])*"
+    r"[^\s\\/，。！？；：、|（）()\[\]{}'\"<>]+\.[A-Za-z0-9]{1,6}"
+)
+
+
+def _domain_to_speech(m: re.Match[str]) -> str:
+    return m.group(1)
+
+
+def _path_to_speech(m: re.Match[str]) -> str:
+    """路径只念文件名：一长串目录名对听的人没用，还占掉半句话的时间。"""
+    return re.split(r"[\\/]", m.group(0))[-1]
+
+
+def _drop_indented_code(text: str) -> str:
+    """缩进 4 空格的代码块（没有围栏的那种）不念，连它上面那行非中文标题一起丢。
+
+    认「整行没有中文」当代码：中文正文缩进换行（列表续行）照旧保留。
+    """
+    lines = text.split("\n")
+    drop = [False] * len(lines)
+    for i, line in enumerate(lines):
+        if not _INDENTED_CODE.match(line) or _CJK.search(line):
+            continue
+        drop[i] = True
+        if i and lines[i - 1].strip() and not _CJK.search(lines[i - 1]):
+            drop[i - 1] = True
+    return "\n".join(line for i, line in enumerate(lines) if not drop[i])
 
 
 def _url_to_speech(m: re.Match[str]) -> str:
@@ -94,7 +136,10 @@ def speakable(text: str) -> str:
     长回答会在中途停住、后面整段没声音；超长文本的分段交给 speech_stream。
     """
     cleaned = _CODE_FENCE.sub(" ", text)
+    cleaned = _BACKTICK_RUN.sub("", cleaned)
+    cleaned = _drop_indented_code(cleaned)
     cleaned = _VERIFIER_FOOTER.sub("", cleaned)
+    cleaned = _TABLE_SEP.sub("", cleaned)
     cleaned = _RULE_LINE.sub("", cleaned)
     cleaned = _AUTOLINK.sub(r"\1", cleaned)
     cleaned = _HTML_COMMENT.sub(" ", cleaned)
@@ -112,6 +157,8 @@ def speakable(text: str) -> str:
     cleaned = _TASK_BOX.sub("", cleaned)
     cleaned = _PIPE.sub(" ", cleaned)
     cleaned = _URL.sub(_url_to_speech, cleaned)
+    cleaned = _BARE_DOMAIN.sub(_domain_to_speech, cleaned)
+    cleaned = _PATH.sub(_path_to_speech, cleaned)
     cleaned = re.sub(r"[ \t]+", " ", cleaned)
     cleaned = re.sub(r"^[ \t]+", "", cleaned, flags=re.M)
     cleaned = re.sub(r"\s+([，。！？；：、])", r"\1", cleaned)
@@ -128,6 +175,8 @@ class _StreamJob(QtCore.QRunnable):
 
     @QtCore.Slot()
     def run(self) -> None:
+        if not self._owner.alive(self._seq):
+            return
         try:
             for chunk in stream_pcm(self._text):
                 if self._cancel.is_set():
@@ -137,8 +186,9 @@ class _StreamJob(QtCore.QRunnable):
         except SpeechError as exc:
             self._owner._failed_internal.emit(self._seq, str(exc))
             return
-        except Exception as exc:  # noqa: BLE001
-            self._owner._failed_internal.emit(self._seq, f"合成失败：{exc}")
+        except Exception:  # noqa: BLE001
+            logger.exception("[朗读] 合成失败")
+            self._owner._failed_internal.emit(self._seq, "合成失败，这一句没念出来；再点一次朗读试试")
             return
         self._owner._done_internal.emit(self._seq)
 
@@ -293,6 +343,7 @@ class Speaker(QtCore.QObject):
         self._cancel = threading.Event()
         self._text = ""
         self._announced = False
+        self._natural_end = False
 
         self._playback = _StreamPlayback(self)
         self._playback.progress.connect(self._on_progress)
@@ -337,10 +388,14 @@ class Speaker(QtCore.QObject):
         self._playback.stop()
         self._seq += 1
         self._announced = False
+        self._natural_end = False
 
     @property
     def playing(self) -> bool:
         return self._playback.playing
+
+    def alive(self, seq: int) -> bool:
+        return self._active and seq == self._seq
 
 
     def _on_chunk(self, seq: int, pcm: bytes) -> None:
@@ -370,6 +425,11 @@ class Speaker(QtCore.QObject):
 
     def _on_playback_failed(self, message: str) -> None:
         if not self._active:
+            # 正常念完之后才到的写设备失败：最后那截没放出去，得说一句；
+            # 用户自己点停/被打断之后到的失败是收尾的噪声，不报。
+            if self._natural_end:
+                self._natural_end = False
+                self.failed.emit(message)
             return
         self._active = False
         self._playback.stop()
@@ -379,4 +439,5 @@ class Speaker(QtCore.QObject):
         if not self._active:
             return
         self._active = False
+        self._natural_end = True
         self.finished.emit()

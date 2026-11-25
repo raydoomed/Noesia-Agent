@@ -991,6 +991,10 @@ def build_cache_parity_fork(
     review_agent._turn_origin = write_origin
     review_agent._memory_store = agent._memory_store
     review_agent._memory_enabled = agent._memory_enabled
+    # The fork runs without its own manager (skip_memory above), so a memory write it makes would
+    # never reach the parent's external provider and the two stores would silently diverge (#A16-3).
+    # Mirror-only: the fork still runs no lifecycle hooks of its own.
+    review_agent._memory_write_mirror = getattr(agent, "_memory_manager", None)
     review_agent._user_profile_enabled = agent._user_profile_enabled
     review_agent._memory_nudge_interval = review_agent._skill_nudge_interval = 0
     # _skip_mcp_refresh: the between-turns MCP refresh would add late-connecting MCP tools and

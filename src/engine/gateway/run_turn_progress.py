@@ -75,17 +75,26 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     (the shared viewer stream and this admission's API observers). False for any other frame."""
     kind = frame.get("type")
     fields = {"type", "tool_call_id", "name", "args"} | ({"result", "is_error"} if kind == "tool.complete" else set())
-    if (kind not in ("tool.start", "tool.complete") or set(frame) != fields
-            or not isinstance(frame["tool_call_id"], str) or not isinstance(frame["name"], str)
-            or not isinstance(frame["args"], dict)
-            or (kind == "tool.complete" and (not isinstance(frame["result"], str) or type(frame["is_error"]) is not bool))):
+    if (kind not in ("tool.start", "tool.complete") or not set(frame) <= fields
+            or not isinstance(frame.get("tool_call_id"), str) or not isinstance(frame.get("name"), str)
+            or not isinstance(frame.get("args"), dict)
+            or (kind == "tool.complete" and not isinstance(frame.get("result"), str))):
         return False
     call_id, name, args, result = frame["tool_call_id"], frame["name"], frame["args"], frame.get("result")
+    is_error = False
+    if kind == "tool.complete":
+        verdict = frame.get("is_error")
+        if isinstance(verdict, bool):
+            is_error = verdict
+        else:
+            # A worker that omits the verdict must not cost the whole turn: judge its result here.
+            from agent.display import _detect_tool_failure
+            is_error = bool(_detect_tool_failure(name, result)[0])
     if kind == "tool.start":
         payload = _tool_lifecycle_payload(call_id, name, args)
     else:
         verbose = getattr(authority.sessions[session_id], "tool_progress_mode", None) == "verbose"
-        payload = _tool_complete_payload(call_id, name, args, result, is_error=frame["is_error"], verbose=verbose)
+        payload = _tool_complete_payload(call_id, name, args, result, is_error=is_error, verbose=verbose)
     authority.publish_execution(session_id, generation, kind, payload)
     from gateway.session_api_turn import publish_api_tool_event, publish_api_tool_progress
     publish_api_tool_event(authority, session_id, generation, kind, call_id, name, args, result)
@@ -97,7 +106,7 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
                                   build_tool_preview(name, args), args)
     else:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
-                                  is_error=frame["is_error"], result=result)
+                                  is_error=is_error, result=result)
     return True
 
 

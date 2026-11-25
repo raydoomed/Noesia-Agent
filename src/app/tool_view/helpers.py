@@ -10,6 +10,8 @@ import math
 import re
 from typing import Any, Iterable, Sequence
 
+from app.tool_view.i18n import tr
+
 # --------------------------------------------------------------------------
 # --------------------------------------------------------------------------
 
@@ -335,7 +337,7 @@ def summarize_shell_command(raw: str) -> str:
     if len(core) == 1:
         return core[0]
 
-    return f"{core[0]} + {len(core) - 1} {'command' if len(core) == 2 else 'commands'}"
+    return f"{core[0]} + {tr('assistant.tool.details.extraCommands', len(core) - 1)}"
 
 
 # --------------------------------------------------------------------------
@@ -446,7 +448,13 @@ def _title_case(key: str) -> str:
 
 
 def _pluralize(count: int, noun: str) -> str:
-    return f"{count} {noun}{'' if count == 1 else 's'}"
+    """计数文案：语言表里有这个名词就用表里的（中文带量词），否则回落到英文复数。"""
+    key = f"assistant.tool.counts.{noun}"
+    label = tr(key, count)
+    if label != key:
+        return label
+
+    return tr("assistant.tool.counts.other", count, f"{count} {noun}{'' if count == 1 else 's'}")
 
 
 def _clip_inline(value: str, max_chars: int = 180) -> str:
@@ -604,7 +612,7 @@ def _format_array_summary(value: list, depth: int) -> str:
 
     if len(value) > max_items:
         remaining = len(value) - max_items
-        lines.append(f'- … {remaining} more {"item" if remaining == 1 else "items"}')
+        lines.append(tr("assistant.tool.details.moreItems", remaining))
 
     return '\n'.join(lines)
 
@@ -646,7 +654,7 @@ def _format_record_summary(record: dict, depth: int) -> str:
 
     if len(candidates) > len(lines):
         remaining = len(candidates) - len(lines)
-        lines.append(f'- … {remaining} more {"field" if remaining == 1 else "fields"}')
+        lines.append(tr("assistant.tool.details.moreFields", remaining))
 
     return '\n'.join(lines)
 
@@ -814,31 +822,11 @@ def extract_tool_error_message(value: Any) -> str:
 
 FILE_EDIT_TOOL_NAMES = frozenset(['edit_file', 'patch', 'write_file'])
 
-CARD_TOOL_NAMES = (
-    'clarify',
-    'delegate_task',
-    'image_generate',
-    'manage_catalog',
-    'manage_connections',
-    'set_theme',
-    'setup_beat',
-)
-
-CONNECTION_CARD_KEY = 'manage_connections:card'
-
 SILENT_TOOL_NAMES = frozenset(['react_to_message', 'todo', 'todo_list'])
 
 
 def is_file_edit_tool(tool_name: str) -> bool:
     return tool_name in FILE_EDIT_TOOL_NAMES
-
-
-def is_card_tool_name(tool_name: str) -> bool:
-    return tool_name in CARD_TOOL_NAMES
-
-
-def is_card_tool(tool_name: str) -> bool:
-    return is_card_tool_name(tool_name) or tool_name == CONNECTION_CARD_KEY or is_file_edit_tool(tool_name)
 
 
 def is_silent_tool(tool_name: str) -> bool:

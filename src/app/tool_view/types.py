@@ -107,6 +107,7 @@ class ToolView:
     stdout: str | None = None
     title_action: ToolTitleAction | None = None
     foldable: bool = False
+    error: str = ""
 
 
 @dataclass
