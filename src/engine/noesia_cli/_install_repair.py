@@ -76,7 +76,7 @@ def ensure_windows_bin_launchers(
     here is :func:`noesia_constants.get_default_noesia_root`.
 
     Earlier installer versions staged them at ``<checkout>\\bin`` instead —
-    inside the git working tree — where ``noesia update``'s pre-update
+    inside the git working tree — where update's pre-update
     autostash (``git stash push --include-untracked``) swept them off disk;
     once the desktop updater stopped re-applying stashes (``--keep-stash``)
     nothing restored them and ``noesia`` stopped resolving in every new
@@ -248,7 +248,7 @@ def migrate_windows_bin_path(
 ) -> bool:
     """One-time PATH migration to the ``NOESIA_HOME\\bin`` launcher layout.
 
-    Runs from the ``noesia update`` tail (and mirrors what install.ps1's
+    Runs from the update tail (and mirrors what install.ps1's
     Set-PathVariable does on fresh installs/repairs, which never reach
     existing installs — updates don't run install.ps1):
 

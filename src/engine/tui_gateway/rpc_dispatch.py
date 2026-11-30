@@ -23,7 +23,7 @@ def _handle_admitted_request(req: dict) -> dict | None:
     rid, method, params = normalized
     if not (fn := _methods.get(method)):
         return _err(rid, -32601, f"unknown method: {method} — the client and the Noesia backend are out of sync "
-                    "(different versions); run `noesia update` and restart both")
+                    "(different versions); install matching versions of both and restart")
     # Test doubles register straight into ``_methods`` without a contract; every production
     # handler comes through ``register_method`` and therefore has one.
     contract = _contracts.METHODS.get(method)

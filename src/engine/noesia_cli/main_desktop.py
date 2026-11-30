@@ -190,7 +190,7 @@ def _desktop_packaged_executable_in(release_dir: Path) -> Optional[Path]:
 # ─── Desktop stage-and-swap pack (#86443) ─────────────────────────────────── electron-builder packs IN
 # PLACE: before-pack.mjs wipes ``release/<platform>- unpacked`` (or the mac ``Noesia.app``) and the Electron
 # unpack + asar + rename then rebuild it. Any failure after that wipe — corrupt cached zip, blocked
-# download, missing dep, disk full — leaves the user with NO app, and ``noesia update`` used to report
+# download, missing dep, disk full — leaves the user with NO app, and update used to report
 # "partially complete" over an empty release/. Fix the class, not the predicate: build into a STAGING output
 # dir next to release/, verify the staged result, and only then swap it over the live tree with renames. On
 # any failure the live app is untouched.
@@ -271,7 +271,7 @@ def _swap_staged_desktop_app(desktop_dir: Path, staging_dir: Path) -> Optional[P
         moved_aside = live_root.exists()
         if moved_aside:
             # A Desktop may have reopened during the long packaging step (Windows lock) or
-            # never exited at all (a manual `noesia update`/`noesia desktop` run does not
+            # never exited at all (a manual update/`noesia desktop` run does not
             # wait for it — only the update hand-offs do). Either way a renderer alive
             # past the rename below keeps fetching its old hashed chunks from disk and
             # dies on the next lazy import, so stop it on every platform (#109643).
@@ -300,7 +300,7 @@ def _discard_desktop_staging(staging_dir: Path) -> None:
 
 
 # ─── Desktop exe integrity gate (#69179) ──────────────────────────────────── The desktop self-update chain
-# (Desktop → noesia-setup --update → `noesia update` → `noesia desktop --build-only` → relaunch) rebuilds
+# (Desktop → noesia-setup --update → update → `noesia desktop --build-only` → relaunch) rebuilds
 # Noesia.exe on the end user's machine and used to verify only that the file EXISTS before declaring
 # success. A corrupt cached Electron zip whose extraction produced a truncated electron.exe, an interrupted
 # rcedit resource rewrite, a disk-full pack, or a wrong-arch unpacked tree therefore shipped a broken binary
@@ -459,7 +459,7 @@ def _desktop_ancestor_in(desktop_dir: Path) -> Optional[int]:
     """PID of a Desktop from this build's ``release`` tree that is one of OUR ancestors, else None.
 
     That Desktop is running this process (its backend's launch-time update tail, or a
-    `noesia update` it spawned). On Windows it holds the exe lock the promotion rename
+    update it spawned). On Windows it holds the exe lock the promotion rename
     needs, and it cannot be stopped without killing this process first. Never raises."""
     try:
         import psutil
@@ -494,7 +494,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     me = os.getpid()
     # Never stop a Desktop that is one of OUR ancestors, on any platform: this
     # process lives in its tree. A historical Desktop (v2026.7.1 Linux in-app
-    # update) runs `noesia update` as a child with piped stdout/stderr and owns
+    # update) runs update as a child with piped stdout/stderr and owns
     # the post-update rebuild and relaunch. Killing it breaks those pipes (EPIPE
     # fails the update) and leaves nobody to relaunch. On Windows the same holds
     # for the launch-time tail a Desktop's own backend runs
@@ -954,7 +954,7 @@ def _install_rebuilt_desktop_app(desktop_dir: Path, candidates: list[Path]) -> t
     """Copy the rebuilt macOS bundle into every stale or missing installed ``Noesia.app`` in
     *candidates* (``_installed_desktop_apps()``) (#52339).
 
-    ``noesia desktop --build-only`` (what ``noesia update`` runs) packages into
+    ``noesia desktop --build-only`` (what update runs) packages into
     ``apps/desktop/release/`` only. Finder, the Dock and Spotlight launch the copy in
     ``/Applications`` (or ``~/Applications``), so without this step every update leaves the
     installed shell one build behind the backend it boots. The detached Desktop updater swaps
@@ -991,7 +991,6 @@ def _refresh_installed_desktop_apps(desktop_dir: Path) -> None:
             print(f"  ✓ Installed the rebuilt Desktop app at {app}")
     for problem in problems:
         print(f"  ⚠ {problem}")
-    from noesia_cli.gui_uninstall import desktop_install_record
     from utils import atomic_json_write, read_json_or_empty
     # A copy that failed to reinstall stays recorded, so the next update retries it. Every
     # `noesia desktop` launch lands here: write only when the set changed.
@@ -1005,7 +1004,7 @@ def _refresh_installed_desktop_apps(desktop_dir: Path) -> None:
 
 
 def _update_owned_macos_bundles(candidates: list[Path]) -> list[Path]:
-    """The existing bundles in *candidates* that only ``noesia update`` keeps current (#52339).
+    """The existing bundles in *candidates* that only update keeps current (#52339).
 
     Ownership comes from the bundle's own ``install-stamp.json``. ``updateMechanism: self`` is a
     bootstrap build (a local pack or the bootstrap download), and stamps older than the field
@@ -1021,6 +1020,46 @@ def _update_owned_macos_bundles(candidates: list[Path]) -> list[Path]:
         if isinstance(stamp, dict) and stamp.get("updateMechanism", "self") == "self":
             owned.append(app)
     return owned
+
+
+def _env_dir(var: str, fallback: Path) -> Path:
+    """``Path($var)`` when the env var is set, else *fallback*."""
+    return Path(value) if (value := os.environ.get(var)) else fallback
+
+
+def desktop_install_record() -> Path:
+    """Where the installed ``Noesia.app`` copies are recorded. The apps
+    are machine-wide, so the record sits under the default root whichever profile runs; deleting it
+    is what stops a removed app from being put back by the next launch."""
+    from noesia_constants import get_default_noesia_root
+    return get_default_noesia_root() / "desktop-installed-apps.json"
+
+
+def packaged_gui_app_paths() -> list[Path]:
+    """Standard install locations of the packaged desktop distributable for the current OS. Every candidate
+    is returned; the caller filters to those that exist. Never globs system-wide — only the well-known
+    electron-builder output locations for the "Noesia" product."""
+    home = Path.home()
+    if sys.platform == "darwin":
+        return [Path("/Applications/Noesia.app"), home / "Applications" / "Noesia.app"]
+    if sys.platform == "win32":
+        local_base = _env_dir("LOCALAPPDATA", home / "AppData" / "Local")
+        # NSIS per-user install (perMachine=false), an older/alternate layout, NSIS per-machine (needs admin).
+        program_files = os.environ.get("ProgramFiles")
+        return [local_base / "Programs" / "Noesia", local_base / "noesia-desktop"] + (
+            [Path(program_files) / "Noesia"] if program_files else [])
+    # Linux: an AppImage lives wherever the user put it and deb/rpm files belong to the package manager,
+    # so only the desktop entry + hicolor icons are listed here.
+    from noesia_cli.linux_desktop_entry import LEGACY_DESKTOP_ENTRY_NAME, desktop_entry_path
+    data_base = _env_dir("XDG_DATA_HOME", home / ".local" / "share")
+    icons = data_base / "icons" / "hicolor"
+    # "scalable" plus every fixed-size dir the installer may have written (panel sizes + older native copies).
+    # The legacy entry is a hidden alias of the app-id entry since #124492 — remove it with the real one.
+    return [desktop_entry_path(),
+            data_base / "applications" / LEGACY_DESKTOP_ENTRY_NAME,
+            data_base / "applications" / "Noesia.desktop"] + [
+        icons / size / "apps" / "noesia.png"
+        for size in ("scalable", "24x24", "32x32", "48x48", "256x256", "512x512", "1024x1024")]
 
 
 def _owns_installed_desktop_apps() -> bool:
@@ -1040,11 +1079,10 @@ def _installed_desktop_apps() -> list[Path]:
     When no owned copy is left, a recorded one that has gone missing still counts: its ownership
     stamp left with the bundle, and without the record nothing would ever put it back (Finder, the
     Dock and Spotlight lose Noesia for good). A copy moved to the other Applications folder keeps
-    its stamp, so it is found instead of doubled. Noesia' GUI uninstall deletes the record.
+    its stamp, so it is found instead of doubled. The OS installer removes the record.
     """
     if not _owns_installed_desktop_apps():
         return []
-    from noesia_cli.gui_uninstall import desktop_install_record, packaged_gui_app_paths
     from utils import read_json_or_empty
     candidates = packaged_gui_app_paths()
     if owned := _update_owned_macos_bundles(candidates):
@@ -1099,7 +1137,7 @@ def _install_rebuilt_macos_bundles(
         if app.resolve() in running:
             problems.append(
                 f"{app} is running and was not refreshed; quit Noesia Desktop and run "
-                "`noesia update` again (or update from inside the app)")
+                "`noesia desktop --force` again")
             continue
         if codesign:
             installed_sig = _macos_signature_summary(codesign, app)
@@ -1344,7 +1382,7 @@ def _register_linux_desktop_entry(defer: bool = False):
     """Install the XDG desktop entry for Noesia Desktop (Linux only, best-effort).
 
     ``Exec`` and ``Icon`` are absolute so the entry works outside a login shell.
-    ``noesia uninstall --gui`` removes it.
+    the OS installer owns the packaged app.
 
     ``defer=True`` (app-grid launch) returns a ``DeferredDesktopEntryInstall`` that writes the
     entry only once the Electron window is on screen (#111906); ``None`` when nothing is
@@ -1428,17 +1466,17 @@ def _diagnose_esbuild_ignore_scripts(output: Optional[str]) -> None:
 def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, npm: str, env: dict,
                            icons: Path | None = None) -> Optional[Path]:
     """Build prepared desktop sources, then publish the verified staged app."""
-    from noesia_cli.source_build import run_in_custody  # npm writes the checkout: update custody
+    from pm.progress import run_contained
 
     if not source_mode and sys.platform == "win32" and (ancestor := _desktop_ancestor_in(desktop_dir)):
         # The Desktop running this build holds the exe lock the promotion rename needs,
         # and stopping it would kill this process first (#123499). Packing would only
         # produce a build that cannot be installed; leave the app as it is. Its content
         # stamp stays stale, so `noesia desktop` run outside the app rebuilds it
-        # (_desktop_build_needed), and the in-app update completes with desktop=True.
-        print(f"  ⚠ Skipped rebuilding the desktop app: this update is running inside it (pid {ancestor}),")
-        print("    and Windows locks a running app's files. Quit Noesia Desktop and run `noesia desktop`")
-        print("    from a terminal, or use Update now in Settings → About, to rebuild and reopen it.")
+        # (_desktop_build_needed).
+        print(f"  ⚠ Skipped rebuilding the desktop app: this build is running inside it (pid {ancestor}),")
+        print("    and Windows locks a running app's files. Quit Noesia Desktop, then run")
+        print("    `noesia desktop --force` from a terminal to rebuild and reopen it.")
         return None
     build_label = "source build" if source_mode else "packaged app"
     build_env = dict(env)
@@ -1462,11 +1500,11 @@ def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, npm: str, en
         if stopped:
             print(f"  ⚠ Stopped running desktop app to free the build output (pid {', '.join(map(str, stopped))})")
     try:
-        run_in_custody(desktop_dir.parents[1], build_cmd, f"Building desktop {build_label}", cwd=desktop_dir, env=build_env)
+        run_contained(build_cmd, f"Building desktop {build_label}", cwd=desktop_dir, env=build_env)
         if staging_dir is not None:
-            run_in_custody(desktop_dir.parents[1], [npm, "run", "builder", "--", "--dir", "--publish", "never",
+            run_contained([npm, "run", "builder", "--", "--dir", "--publish", "never",
                            f"-c.directories.output={staging_dir}"], "Packaging the desktop app",
-                           cwd=desktop_dir, env=build_env)
+                          cwd=desktop_dir, env=build_env)
         packaged_executable = (
             _promote_staged_desktop_app(desktop_dir, staging_dir) if staging_dir is not None else None
         )
@@ -1680,7 +1718,7 @@ def cmd_gui(args: argparse.Namespace):
 
     # The mutable preflight (freshness check → npm install → pack) mutates
     # checkout-scoped node_modules and apps/desktop/release. Serialize it
-    # across processes so a manual `noesia desktop` racing `noesia update`'s
+    # across processes so a manual `noesia desktop` racing update's
     # rebuild cannot corrupt either (#93940). The lock lives outside the
     # checkout, keyed by the resolved checkout path.
     from noesia_cli.desktop_build_lock import DesktopBuildLock

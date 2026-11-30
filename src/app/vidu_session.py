@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import threading
 import pathlib
 import tempfile
 import time
+import uuid
 
 import requests
 
@@ -87,18 +89,33 @@ def build_green_input(image_path: pathlib.Path, out_path: pathlib.Path) -> pathl
     return out_path
 
 
+def _temp_jpeg(tag: str) -> pathlib.Path:
+    """本次调用专用的临时 JPG：pid + uuid。
+
+    名字写死（`noesia_vidu_asset.jpg`）时两个实例同时跑会互相覆盖：一边读到另一边写了一半的
+    JPG，云端收到的就是坏图。用完由调用方在 finally 里删掉，临时目录不留形象图。
+    """
+    stem = f"noesia_vidu_{tag}_{os.getpid()}_{uuid.uuid4().hex}.jpg"
+    return pathlib.Path(tempfile.gettempdir()) / stem
+
+
+def _green_data_uri(image_path: pathlib.Path) -> str:
+    """形象图 → 绿幕 JPG 的 data URI；临时图用完即删（异常路径也删）。"""
+    temp = _temp_jpeg("input")
+    try:
+        green = build_green_input(image_path, temp)
+        return "data:image/jpeg;base64," + base64.b64encode(green.read_bytes()).decode()
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def upload_avatar_asset(token: str, image_path: pathlib.Path) -> dict:
     """把形象图存成云端的「数字人设资产」，返回 `{"id", "status"}`。
 
     这一步不建会话、不计费。之后建会话传 `avatar_id`，云端就不用每次重新收图、
     重新处理形象。官方原话：「可大幅节省创建数字人的时间」。
     """
-    green = build_green_input(
-        image_path, pathlib.Path(tempfile.gettempdir()) / "noesia_vidu_asset.jpg"
-    )
-    body = {
-        "image_uri": "data:image/jpeg;base64," + base64.b64encode(green.read_bytes()).decode()
-    }
+    body = {"image_uri": _green_data_uri(image_path)}
 
     def _post() -> requests.Response:
         return requests.post(
@@ -202,12 +219,7 @@ class ViduSession:
         if avatar_id:
             payload["avatar_id"] = avatar_id
         else:
-            green = build_green_input(
-                self.image_path, pathlib.Path(tempfile.gettempdir()) / "noesia_vidu_input.jpg"
-            )
-            payload["image_uri"] = (
-                "data:image/jpeg;base64," + base64.b64encode(green.read_bytes()).decode()
-            )
+            payload["image_uri"] = _green_data_uri(self.image_path)
         resp = requests.post(
             f"{HTTP}/live/s_avatar/component",
             headers={"Authorization": f"Token {self.token}"},

@@ -350,7 +350,7 @@ def _register_command_family(
 
 _BLOCKED_TOP = frozenset(
     "acp chat claw completion dashboard desktop fallback gateway gui login logout model moa "
-    "oneshot proxy serve setup uninstall update whatsapp whatsapp-cloud".split())
+    "oneshot proxy serve setup whatsapp whatsapp-cloud".split())
 
 _BLOCKED_PAIRS = {
     ("config", "edit"): "`config edit` opens an editor and is not available in Noesia Console.",
@@ -546,7 +546,7 @@ def _apply_confirmed_defaults(args: argparse.Namespace) -> None:
 
 
 _version = _simple_command(
-    "version", "noesia_cli._startup_fast", "print_fast_version_info", check_updates=True)
+    "version", "noesia_cli._startup_fast", "print_fast_version_info")
 
 
 def _status(_engine: NoesiaConsoleEngine, args: list[str]) -> str:

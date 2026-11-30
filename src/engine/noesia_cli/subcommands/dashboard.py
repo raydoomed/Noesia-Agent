@@ -38,7 +38,7 @@ def _add_server_runtime_args(parser) -> None:
     parser.add_argument("--open-profile", dest="open_profile", default="", help=argparse.SUPPRESS)
     # Lifecycle flags win over the start-a-server flags (they exit first). No service
     # manager / PID file: they scan the process table for `noesia dashboard|serve`
-    # cmdlines and SIGTERM them — the same path `noesia update` uses.
+    # cmdlines and SIGTERM them — the same path update uses.
     parser.add_argument(
         "--stop", action="store_true", help="Stop all running Noesia web server processes and exit")
     parser.add_argument(

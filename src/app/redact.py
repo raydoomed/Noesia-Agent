@@ -45,6 +45,15 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1***",
     ),
     (re.compile(r"\bsk-[\w-]{6,}"), "***"),
+    # 豆包 ak- / ElevenLabs xk- / sk_ 变体：与引擎侧 redact.py 同一组前缀。
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|ak|xk)[_-][A-Za-z0-9_-]{8,}"), "***"),
+    # AWS access key id：AKIA + 16 位大写字母数字。
+    (re.compile(r"\bAKIA[A-Z0-9]{16}\b"), "***"),
+    # PEM 私钥整块（含 BEGIN/END 标记）：多行 base64，常规的 key 规则接不住。
+    (
+        re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----"),
+        "[REDACTED PRIVATE KEY]",
+    ),
     (re.compile(r"(?<=[=:])\s*[A-Za-z0-9_-]{24,}"), "***"),
 )
 

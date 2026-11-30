@@ -17,19 +17,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_update_prefetch_started = False
-
-
-def _start_update_prefetch():
-    """Main's TUI gateway started the passive update check at import; the owner starts it once,
-    on the first snapshot, so ``update_behind`` reports like main's banner instead of staying null."""
-    global _update_prefetch_started
-    if _update_prefetch_started:
-        return
-    _update_prefetch_started = True
-    from noesia_cli.banner import prefetch_update_check
-    prefetch_update_check()
-
 
 def _grouped(tools):
     """``{toolset: [tool names]}`` exactly as main's ``_session_info`` grouped ``agent.tools``."""
@@ -179,13 +166,6 @@ def session_inventory(authority, policy, agent, cwd):
         from noesia_cli import __release_date__
         from noesia_cli.version_info import get_version_info
         info.update(version=get_version_info().base_version, release_date=__release_date__)
-    with contextlib.suppress(Exception):
-        from noesia_cli.banner import get_update_result
-        from noesia_cli.config import recommended_update_command
-        _start_update_prefetch()
-        # Two assignments, as on main: a failing command lookup still reports update_behind.
-        info["update_behind"] = get_update_result(timeout=0.5)
-        info["update_command"] = recommended_update_command()
     return info
 
 

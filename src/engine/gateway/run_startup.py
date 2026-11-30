@@ -1521,13 +1521,6 @@ class GatewayStartupMixin:
             directory = await build_channel_directory(self.adapters)
             ch_count = sum(len(chs) for chs in directory.get("platforms", {}).values())
             logger.info("Channel directory built: %d target(s)", ch_count)
-        # Restarting after a /update still in progress: keep watching so we notify when it finishes.
-        notified = await self._send_update_notification()
-        if not notified and any(
-            (_noesia_home / name).exists()
-            for name in (".update_pending.json", ".update_pending.claimed.json")
-        ):
-            self._schedule_update_notification_watch()
 
     async def _start_finish_wiring(self, connected_count: int) -> None:
         """Post-connect wiring: services, boot notifications, startup restore, recovered watchers."""

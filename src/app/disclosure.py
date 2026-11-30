@@ -232,8 +232,12 @@ class Folds:
         return head_text(label, fold.open) if fold.foldable else label
 
     def new(self, kind: str, label: str, *, open_: bool = False, glyph=None, accent: str = "",
-            foldable: bool = True) -> Fold:
-        cursor = self._end_cursor()
+            foldable: bool = True, after: QtGui.QTextBlock | None = None) -> Fold:
+        if after is not None and after.isValid():
+            cursor = QtGui.QTextCursor(after)
+            cursor.movePosition(QtGui.QTextCursor.MoveOperation.EndOfBlock)
+        else:
+            cursor = self._end_cursor()
         self._start_block(cursor, margin=self._gap)
         head_pos = cursor.position()
         self._seq += 1
@@ -381,19 +385,35 @@ class Folds:
     def relayout(self, window: tuple[int, int] | None = None) -> None:
         """窗口宽度变了：滚动的那些按新宽度重新量高度，正文里留的空位跟着改。
 
-        给了 `window`（字符位区间）就只量落在里面的：几百个工具框每个都要重排一遍，
+        给了 `window` 就只量屏上的（判据见 `_on_screen`）：几百个工具框每个都要重排一遍，
         窗口每动一格全来一次，拉伸就卡在这上面。没量的记下 `needs_fit`，滚到时补。
         """
         self._begin_fit(window)
         for fold in self._items.values():
             if fold.scroll is None:
                 continue
-            if window is not None and not self.in_window(fold, window):
+            # 屏上的才量：几百张卡每动一格全量一遍就卡在拉伸上。没量到的记下 `needs_fit`，
+            # 滚进来时由 `fit_window` 补。
+            # 判「在屏上」用空位那块矩形，不用字符区间：空位只有一行字却占几百像素，
+            # 区间会把屏上的卡判成屏下（见 `ChatView._relayout_tools`）。
+            if window is not None and not self._on_screen(fold):
                 fold.needs_fit = True
                 continue
             fold.needs_fit = False
             self._sync_slot(fold)
         self._end_fit()
+
+    def _on_screen(self, fold: Fold) -> bool:
+        slot = fold.slot
+        view = self._view()
+        if slot is None or not slot.isValid() or view is None:
+            return False
+        rect = self._doc.documentLayout().blockBoundingRect(slot)
+        reserve = float(slot.blockFormat().lineHeight())
+        if reserve > rect.height():
+            rect.setHeight(reserve)
+        rect.translate(0, -view.verticalScrollBar().value())
+        return rect.height() > 0 and rect.bottom() > 0 and rect.top() < view.viewport().height()
 
     def in_window(self, fold: Fold, window: tuple[int, int]) -> bool:
         slot = fold.slot
@@ -448,7 +468,14 @@ class Folds:
             return
         if block.position() > self._fit_anchor:
             return
-        self._grown += height - float(block.blockFormat().lineHeight())
+        fmt = block.blockFormat()
+        if fmt.lineHeightType() == QtGui.QTextBlockFormat.LineHeightTypes.FixedHeight.value:
+            # 空位那格是固定行高：它上一轮的像素高就记在格式里，差值才是这次真长出来的。
+            previous = float(fmt.lineHeight())
+        else:
+            # 其余是百分比行高（`100` 表示「按字体来」），拿它当像素会算出假的基准。
+            previous = float(QtGui.QFontMetrics(block.document().defaultFont()).lineSpacing())
+        self._grown += height - previous
 
     def _view(self) -> QtWidgets.QAbstractScrollArea | None:
         """装着这份文档的那个滚动区：补滚动值得落在它上面（`_host` 只是它的视口）。"""
@@ -466,20 +493,26 @@ class Folds:
         fit: Callable[[int], float] | None = getattr(scroll, "fit", None)
         if fit is None:
             return
+        before = fold.slot
+        prev = float(before.blockFormat().lineHeight()) if before is not None and before.isValid() else 0.0
         if width <= 1:
             # 面板还没上屏（切会话时正文宽是 0）：这会儿量，控件会被钉成 1px 宽、
             # 空位按一列字的高度撑到上限，看着就是一块空白。空位照样建出来（不留高度），
             # 只是先不量——不建的话 `in_window` 找不到它，滚进来也补不上。
+            # 已经量过的那张别打回 0：宽度这一拍不可用，不等于这张卡该消失。
             fold.needs_fit = True
-            height = 0.0
+            height = prev if prev > 0 else 0.0
         else:
             height = float(fit(width))
         block = fold.slot
         if block is None or not block.isValid():
+            created = True
             cursor = self._body_cursor(fold)
             start = cursor.position()
             cursor.insertText("\u200b", self._body_format)
             block = self._doc.findBlock(start)
+        else:
+            created = False
         cursor = QtGui.QTextCursor(block)
         fmt = _inherit_clean(block.blockFormat())
         fmt.setTopMargin(6)
@@ -488,9 +521,11 @@ class Folds:
         self._count_growth(block, height)
         cursor.setBlockFormat(fmt)
         block = self._doc.findBlock(cursor.block().position())
+        was_visible = block.isVisible()
         self._dress(fold, block)
         fold.slot = block
-        self._doc.markContentsDirty(block.position(), block.length())
+        if created or abs(height - prev) > 0.01 or block.isVisible() != was_visible:
+            self._doc.markContentsDirty(block.position(), block.length())
 
     def _mark(self, fold: Fold) -> _BodyMark:
         self._uid += 1

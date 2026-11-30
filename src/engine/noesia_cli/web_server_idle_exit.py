@@ -9,7 +9,7 @@ Two pieces, both scoped to the SSH-isolated case (a session token was handed ove
 ``--ssh-session-token-file``):
 
 * An ASGI wrapper counts accepted WebSocket connections (every dashboard WS route: /api/ws,
-  /api/pty, /api/console, /api/pub, /api/events, /api/audio/speak-stream) without touching the
+  /api/console, /api/pub, /api/events, /api/audio/speak-stream) without touching the
   handlers. When the count has been zero for the grace window and no agent turn is running, the
   watchdog asks uvicorn to exit gracefully (WAL checkpoint, exit 0). An indeterminate turn probe
   fails closed: the backend stays up.

@@ -296,8 +296,8 @@ See Recipe 3. The wrapper captures subprocess output, so run pytest directly for
 In the prepared debug checkout, add `breakpoint()` near the suspect line, then
 run `python noesia`. Control returns to your terminal at the pause point.
 
-### `tui_gateway` subprocess (spawned by `noesia --tui`)
-The gateway runs as a child of the Node TUI. Options:
+### `tui_gateway` server (dashboard / desktop backend)
+The gateway runs as a child of whoever owns the chat (`noesia dashboard`, the desktop app, the messaging gateway). Options:
 
 **A. Source-edit the gateway:**
 ```python
@@ -306,14 +306,14 @@ import debugpy
 debugpy.listen(("127.0.0.1", 5678))
 debugpy.wait_for_client()
 ```
-Start `python noesia --tui` from the prepared debug checkout. The TUI will appear frozen (its backend is waiting). Attach a client; execution resumes when you `continue`. Check the child's interpreter and imports before assuming it inherited the debug environment.
+Start the owner from the prepared debug checkout (`noesia dashboard`). The chat client will appear frozen (its backend is waiting). Attach a client; execution resumes when you `continue`. Check the child's interpreter and imports before assuming it inherited the debug environment.
 
 **B. Use `remote-pdb` at a specific handler:**
 ```python
 from remote_pdb import set_trace
 set_trace(host="127.0.0.1", port=4444)   # in the RPC handler you want to trap
 ```
-Trigger the matching slash command from the TUI, then `nc 127.0.0.1 4444` in another terminal.
+Trigger the matching slash command from the chat client, then `nc 127.0.0.1 4444` in another terminal.
 
 ### `_SlashWorker` subprocess
 Same pattern — `remote-pdb` with `set_trace()` inside the worker's `exec` path. The worker is persistent across slash commands, so the first trigger blocks until you connect; subsequent slash commands pass through normally unless you re-arm.

@@ -1,7 +1,7 @@
 """Checkpoint-enablement resolution for TUI-created agents (issue #79625).
 
 Desktop sessions (``noesia serve`` → TUI gateway) never set ``NOESIA_TUI_CHECKPOINTS``
-(that env var is only set by the ``noesia --tui --checkpoints`` CLI path), so agent
+(nothing in-tree sets it any more; the name stays readable for older wrappers), so agent
 creation previously gated filesystem checkpointing on the env var alone and silently
 ignored ``checkpoints.enabled`` in config.yaml. These helpers resolve enablement the
 way the messaging gateway does (``gateway/run.py`` ``_checkpoint_agent_kwargs``):
@@ -32,7 +32,7 @@ def _load_checkpoints_enabled(cfg: dict | None = None) -> bool:
 def resolve_checkpoints_enabled(cfg: dict | None = None) -> bool:
     """Resolve checkpoint enablement with the env-var override first.
 
-    ``NOESIA_TUI_CHECKPOINTS`` (set by ``noesia --tui --checkpoints``) is the
+    ``NOESIA_TUI_CHECKPOINTS`` (a legacy env name, still honoured when a wrapper sets it) is the
     explicit opt-in and wins when present; otherwise fall back to the
     ``checkpoints`` config section (issue #79625 — the desktop backend never
     sets the env var, so config was being silently ignored).

@@ -186,7 +186,7 @@ class EmojiPanel(QtWidgets.QWidget):
             header.setVisible(shown > 0)
             grid.setVisible(shown > 0)
             if shown:
-                grid.setFixedHeight(min(4, max(1, (shown + 8) // 9)) * 32 + 8)
+                grid.setFixedHeight(max(1, (shown + 8) // 9) * 32 + 8)
 
     def focus_search(self) -> None:
         self.search.setFocus()

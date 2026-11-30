@@ -13,14 +13,7 @@ from __future__ import annotations
 try:
     import noesia_bootstrap
 except ModuleNotFoundError:
-    pass  # partial `noesia update` — only skips the Windows UTF-8 stdio setup
-
-# The `noesia-agent` console script lands here without noesia_cli.main: repair a `noesia update` killed
-# while git wrote the new tree before importing anything else from the checkout.
-from noesia_cli import _early_recovery
-
-if _early_recovery.restore_interrupted_pull():
-    _early_recovery.relaunch_after_restore()
+    pass  # partial update — only skips the Windows UTF-8 stdio setup
 
 import argparse
 from typing import Callable, List, Optional

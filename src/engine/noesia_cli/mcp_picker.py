@@ -179,7 +179,7 @@ def _print_rows_text(rows: list[_Row]) -> None:
     if future:
         print()
         for name, _, _msg in future:
-            _say(f"  ⚠ '{name}' requires a newer Noesia — run `noesia update` to install this entry.", Colors.YELLOW)
+            _say(f"  ⚠ '{name}' requires a newer Noesia — reinstall Noesia to install this entry.", Colors.YELLOW)
         print()
     print()
 

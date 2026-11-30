@@ -796,7 +796,7 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
     ``repair`` restores the recorded dependency graph into a fresh generation,
     bypassing both that shortcut and config discovery. It cannot add features.
     ``explicit`` marks a deliberate install command (`noesia pm install`,
-    `noesia update`) — those are the remedy the lazy-install policy points
+    update) — those are the remedy the lazy-install policy points
     at, so the policy does not apply to them. ``plugins`` names the one
     source of plugin members (see pm.plugin_inputs); None discovers them from config.
     ``evict_incompatible_plugins`` is the update's contract: a discovered plugin that

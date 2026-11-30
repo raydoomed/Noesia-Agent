@@ -354,6 +354,19 @@ class VoiceRecorder(QtCore.QObject):
             frames = len(self._pending) + len(self._pcm)
         return frames >= int(MIN_SECONDS * self._rate * self._channels * 2)
 
+    def _salvage_partial(self) -> float:
+        """读失败、要断流之前，把已录的半句挪进 `_pending`。
+
+        `close_stream(keep_open_intent=True)` 会清 `_pcm`（那是「这条流暂时用不了」的收尾），
+        所以读失败时先取出再关：用户松手仍然能把这半句发出去。返回已录时长（秒），给提示用。
+        """
+        with self._lock:
+            if self._pcm:
+                self._pending.extend(self._pcm)
+                self._pcm.clear()
+            frames = len(self._pending)
+        return frames / max(1, self._rate * self._channels * 2)
+
     @QtCore.Slot()
     def _drain(self) -> None:
         capture = self._capture
@@ -365,15 +378,17 @@ class VoiceRecorder(QtCore.QObject):
             if self._capture is None:
                 return
             logger.warning("读麦克风失败：%s", exc)
+            seconds = self._salvage_partial()
             self.close_stream(keep_open_intent=True)
-            self.failed.emit(str(exc))
+            self.failed.emit(f"{exc}；已经录到的 {seconds:.1f} 秒松手就发")
             return
         except Exception:  # noqa: BLE001
             if self._capture is None:
                 return
             logger.warning("读麦克风失败", exc_info=True)
+            seconds = self._salvage_partial()
             self.close_stream(keep_open_intent=True)
-            self.failed.emit("麦克风读不出来了，已断开")
+            self.failed.emit(f"麦克风读不出来了，已经录到的 {seconds:.1f} 秒松手就发，已断开")
             return
         if not chunk:
             return

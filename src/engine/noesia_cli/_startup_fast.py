@@ -191,7 +191,7 @@ def read_install_method() -> str | None:
     return (method or "").strip().lower() or None
 
 
-def print_fast_version_info(*, check_updates: bool = True) -> None:
+def print_fast_version_info() -> None:
     """THE canonical ``noesia --version`` output (also used by /version).
 
     Every lazy block degrades gracefully — a broken/heavy import can never take the basic version
@@ -224,28 +224,6 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
     print(f"Python: {sys.version.split()[0]}")
     openai_version = read_openai_version()
     print(f"OpenAI SDK: {openai_version}" if openai_version else "OpenAI SDK: Not installed")
-    if not check_updates:
-        return
-    # Synchronous update status — bounded by check_for_updates' own subprocess/network timeouts
-    # and its 6-hour cache; any failure prints nothing.
-    try:
-        from noesia_cli.source_check import UPDATE_AVAILABLE_NO_COUNT, check_for_updates
-        from noesia_cli.config import recommended_update_command
-
-        status = check_for_updates(passive=True)
-        behind = status.get("behind")
-        if status.get("rollback"):
-            print(f"Newer than stable release v{status.get('sourceVersion')} — "
-                  f"'{recommended_update_command()}' moves back to it")
-        elif behind == UPDATE_AVAILABLE_NO_COUNT:
-            print(f"Update available — run '{recommended_update_command()}'")
-        elif behind and behind > 0:
-            commits_word = "commit" if behind == 1 else "commits"
-            print(f"Update available: {behind} {commits_word} behind — run '{recommended_update_command()}'")
-        elif behind == 0:
-            print("Up to date")
-    except Exception:
-        pass
 
 
 def try_fast_version(argv: list[str] | None = None) -> bool:

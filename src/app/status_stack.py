@@ -247,7 +247,7 @@ class StatusStack(QtWidgets.QFrame):
 
     def _bg_row(self, row: dict) -> QtWidgets.QWidget:
         session_id = str(row.get("session_id") or "")
-        running = str(row.get("status") or "") != "exited"
+        running = str(row.get("status") or "") not in _DEAD_STATUS
         exit_code = row.get("exit_code")
         holder = QtWidgets.QWidget(self._bg_body)
         holder.setProperty("proc_status", "running" if running else "exited")
@@ -278,7 +278,7 @@ class StatusStack(QtWidgets.QFrame):
     @staticmethod
     def _bg_text(row: dict) -> str:
         command = " ".join(str(row.get("command") or "").split())
-        if str(row.get("status") or "") != "exited":
+        if str(row.get("status") or "") not in _DEAD_STATUS:
             return command
         code = row.get("exit_code")
         text = "%s · 退出 %s" % (command, "?" if code is None else code)

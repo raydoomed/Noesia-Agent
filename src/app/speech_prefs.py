@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -26,6 +28,22 @@ from app.prefs_io import atomic_write_json, read_json
 from settings import ConfigError, runtime_resolver
 
 PREFS_PATH = "data/settings/speech.json"
+
+logger = logging.getLogger(__name__)
+
+_KEY_TEXT = re.compile(r"(?<![A-Za-z0-9])(?:sk|ak|xk)[-_][^\s\"',;}]+")
+_BEARER_TEXT = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def _log_rejection(provider: str, code, body: str = "") -> None:
+    """错误支线各留一条日志：界面只挑中文原文显示，日志才是事后追「哪一步被哪家拒的」的地方。
+
+    Key 与 Bearer 一律打码；正文截到 300 字（服务端偶尔吐整页 HTML）。
+    """
+    text = " ".join(str(body or "").split()) or "(空)"
+    text = _KEY_TEXT.sub("sk_***", text)
+    text = _BEARER_TEXT.sub(r"\1 ***", text)
+    logger.warning("[语音] %s 返回 %s：%s", provider, code, text[:300])
 
 
 def _env_shown() -> str:
@@ -247,6 +265,7 @@ def _detail_note(text: str, limit: int = 80) -> str:
 
 def elevenlabs_error_message(code: int, detail: str = "") -> str:
     """把 ElevenLabs 的 HTTP 状态码翻成人话：401 最常见，是额度用完而不是 Key 写错。"""
+    _log_rejection("elevenlabs", code, detail)
     if code == 401:
         return (
             "ElevenLabs 不认这把 Key（401）：Key 不对，或者这个月的额度已经用完"
@@ -276,6 +295,7 @@ def elevenlabs_error_message(code: int, detail: str = "") -> str:
 
 def doubao_error_message(code: int, message: str = "") -> str:
     """把豆包的返回码翻成人话：最常见的是资源没开通/音色和资源对不上，报错码看不懂。"""
+    _log_rejection("doubao", code, message)
     text = f"{message or ''}"
     if "55000000" in text or "mismatched" in text.lower():
         return (
@@ -298,6 +318,7 @@ def doubao_error_message(code: int, message: str = "") -> str:
 
 def deepseek_error_message(code: int, message: str = "") -> str:
     """把 DeepSeek 语音的返回码翻成人话：400 多半是内容审核，429 是并发顶了。"""
+    _log_rejection("deepseek", code, message)
     text = f"{message or ''}"
     if code == 400:
         if "risk" in text.lower() or "审核" in text:
@@ -334,7 +355,9 @@ def fetch_voices(api_key: str = "") -> list[dict]:
         with urllib.request.urlopen(request, timeout=15) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(elevenlabs_error_message(exc.code)) from exc
+        body = exc.read().decode("utf-8", "replace")[:300]
+        _log_rejection("elevenlabs", exc.code, body)
+        raise RuntimeError(elevenlabs_error_message(exc.code, body)) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"连不上 ElevenLabs：{exc.reason}") from exc
 

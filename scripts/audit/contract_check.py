@@ -92,14 +92,109 @@ def scan(tree: ast.AST) -> tuple[list[tuple[str, list[str] | None, int, str | No
     return calls, dynamic
 
 
-def main() -> int:
-    tree = ast.parse((ROOT / "src" / "app" / "engine_wire.py").read_text(encoding="utf-8"))
+def _event_hits(root: pathlib.Path) -> dict[str, list[str]]:
+    """每个事件名在 5 种出口形态里逐字命中没有（单双引号都认）；`contracts/` 的声明算同一计数。"""
+    names = [
+        "approval.request", "approval.settled", "clarify.request", "clarify.settled",
+        "agent.step", "session.replay_gap", "session.appended", "message.reaction",
+    ]
+    texts = {
+        path: path.read_text(encoding="utf-8", errors="ignore")
+        for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts
+    }
+    hits: dict[str, list[str]] = {}
+    for name in names:
+        forms = []
+        for quote in ("\"", "'"):
+            forms += [
+                f"_emit({quote}{name}{quote}",
+                f"_broadcast_global_event({quote}{name}{quote}",
+                f"type{quote}: {quote}{name}{quote}",
+                f"desktop_ui.emit({quote}{name}{quote}",
+                f"event_type={quote}{name}{quote}",
+                f"event({quote}{name}{quote}",
+            ]
+        hits[name] = [str(path.relative_to(root)) for path, text in texts.items()
+                      if any(form in text for form in forms)]
+    return hits
+
+
+def _literal_keys(root: pathlib.Path, name: str) -> set[str]:
+    """发射点那个字面量 dict 的顶层键。"""
+    keys: set[str] = set()
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)):
+                continue
+            if node.args[0].value != name:
+                continue
+            for arg in node.args[1:]:
+                if isinstance(arg, ast.Dict):
+                    keys |= {key.value for key in arg.keys
+                             if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+    return keys
+
+
+def _events_report(root: pathlib.Path) -> list[str]:
+    """EVENTS 名字命中数 + FIELDS 逐条判定（口径写死，别在这儿另起一套）。"""
+    hits = _event_hits(root)
+    found = sum(1 for where in hits.values() if where)
+    lines = [f"EVENTS {found}/{len(hits)}"]
+    limited = {"approval.request", "approval.settled", "clarify.request", "clarify.settled"}
+    # session 两帧的键在 emit 点的嵌套 payload(`{'replay_epoch':…}`) 和 `**notice` 展开里，
+    # 发射点没有完整的顶层字面量 dict，静态核不了 —— 与 limited 同款 SKIP，不进 FIELDS 分母。
+    nested = {"session.replay_gap", "session.appended"}
+    checked = compared = 0
+    for name in hits:
+        contract = R.EVENTS.get(name)
+        if name in limited or name in nested:
+            lines.append(f"FIELD-SKIP {name}")
+            continue
+        # 没有 payload 契约（未登记 / payload=None / 空模型）时 declared 恒为空集，
+        # `set() <= keys` 恒真，一行字段都没比；这种不能算 FIELD-OK，也不进分母。
+        declared = (set(contract.payload.model_fields)
+                    if contract is not None and contract.payload is not None else set())
+        if not declared:
+            lines.append(f"FIELD-SKIP {name}（reason: no payload contract）")
+            continue
+        keys = _literal_keys(root, name)
+        compared += 1
+        if declared <= keys:
+            lines.append(f"FIELD-OK {name}")
+            checked += 1
+        else:
+            lines.append(f"MISSING {name} 缺 {sorted(declared - keys)}")
+    lines.append(f"FIELDS {checked}/{compared}")
+    return lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    target = ROOT / "src" / "app" / "engine_wire.py"
+    if "--file" in args:
+        index = args.index("--file")
+        if index + 1 >= len(args):
+            print("用法：contract_check.py [--file <engine_wire.py>]", file=sys.stderr)
+            return 2
+        target = pathlib.Path(args[index + 1])
+    if not target.is_file():
+        print(f"找不到文件：{target}", file=sys.stderr)
+        return 2
+
+    tree = ast.parse(target.read_text(encoding="utf-8"))
     calls, dynamic = scan(tree)
     names = {name for name, _keys, _line, _skip in calls}
     known = set(R.METHODS) | set(R.CANONICAL_METHODS)
+    unknown = sorted(names - known)
     print(
         f"CALLS {len(calls)}  METHODS {len(names)}  CONTRACTS {len(known)}  "
-        f"UNKNOWN {sorted(names - known)}"
+        f"UNKNOWN {unknown}"
     )
 
     checked, skipped, bad = 0, [], []
@@ -125,7 +220,9 @@ def main() -> int:
         print(f"SKIP ({line}, '{name}', '{reason}')")
     for line, name, problems in bad:
         print(f"MISMATCH ({line}, '{name}', {problems})")
-    return 0
+    for line in _events_report(ROOT / "src" / "engine"):
+        print(line)
+    return 1 if (bad or unknown) else 0
 
 
 if __name__ == "__main__":

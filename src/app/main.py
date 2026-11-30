@@ -22,8 +22,6 @@ from pathlib import Path
 
 from paths import project_root, repo_root
 
-from .status_stack import CONFIRM_TTL_MS
-
 logger = logging.getLogger(__name__)
 
 _CRASH_LOGGING_INSTALLED = False
@@ -117,11 +115,20 @@ from .tool_view.i18n import set_runtime_i18n_locale  # noqa: E402
 
 set_runtime_i18n_locale("zh")
 
-import PySide6.QtCore as QtCore
-import PySide6.QtGui as QtGui
-import PySide6.QtNetwork as QtNetwork
-import PySide6.QtMultimedia as QtMultimedia
-import PySide6.QtWidgets as QtWidgets
+try:
+    import PySide6.QtCore as QtCore
+    import PySide6.QtGui as QtGui
+    import PySide6.QtNetwork as QtNetwork
+    import PySide6.QtMultimedia as QtMultimedia
+    import PySide6.QtWidgets as QtWidgets
+except ImportError as _qt_error:  # pragma: no cover - 只在没装 Qt 的机器上走到
+    _qt_hint = (
+        f"未检测到 Qt 绑定（PySide6）：{_qt_error}\n"
+        '装法：python -m pip install -e ".[qt]"\n'
+        "引擎可用 `noesia check-config` 单独验证，不依赖界面。"
+    )
+    print(_qt_hint, file=sys.stderr, flush=True)
+    raise SystemExit(1) from None
 
 QT_BINDING = "PySide6"
 
@@ -195,11 +202,7 @@ def _load_avatar_config():
     return load_settings()
 
 
-if QtWidgets is None:  # pragma: no cover
-    say("未检测到 Qt 绑定（PySide6 / PySide2）。安装其一后重试：")
-    say('  python -m pip install -e ".[qt]"')
-    say("本文件只负责界面骨架，引擎可用 `noesia check-config` 单独验证。")
-    raise SystemExit(0)
+from .status_stack import CONFIRM_TTL_MS  # noqa: E402
 
 
 from backends import catalog
@@ -330,6 +333,8 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self.client: EngineWire | None = None
         # 开窗那一页历史铺上了没有：REST 分页的第一页只铺一次，之后回来的都是更早的。
         self._history_initial_done = True
+        # 点了左栏要切过去、引擎还没认下的那场：认下之前不清屏，被拒就当没点过。
+        self._switch_pending = ""
         self._new_session_pending = False
         self._new_session_sent = False
         self._new_session_refused = False
@@ -927,7 +932,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         已经切回纯语音/静音了就别再弹（不然界面上留一条已经没意义的旧错误）。
         说的是半句话掉线：预算里还留一次重连，重连上来把这句从头念一遍。
         """
-        from app.chat_panel import _voice_mode
+        from app.reasoning_levels import voice_mode as _voice_mode
 
         say(f"[数字人] {message}")
         playing = self._streamer is not None and self._streamer.playing
@@ -968,7 +973,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         """掉线重连：还欠着一句（`_pending_speech`）就重建会话，就绪时自动接着念。"""
         if not self._pending_speech or self._avatar is None:
             return
-        from app.chat_panel import _voice_mode
+        from app.reasoning_levels import voice_mode as _voice_mode
 
         if _voice_mode() != "interactive":
             return
@@ -982,7 +987,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
                 logger.info("[数字人] 预热完成但已经没有要念的话，当场挂断（别空转计费）")
                 self._avatar.hangup()
             return
-        from app.chat_panel import _voice_mode
+        from app.reasoning_levels import voice_mode as _voice_mode
 
         mode = _voice_mode()
         text, self._pending_speech = self._pending_speech, ""
@@ -1001,7 +1006,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
 
     def _speak_reply(self, text: str) -> None:
         """按输入框那个三档开关决定怎么念；互动档失败就退回纯语音，别这轮没声音。"""
-        from app.chat_panel import _voice_mode
+        from app.reasoning_levels import voice_mode as _voice_mode
         from app.speech_speaker import speakable
 
         clean = speakable(text)
@@ -1064,7 +1069,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         if self.chat_panel is not None:
             self.chat_panel.clear_status_notice("avatar")
         self._warm_idle.stop()
-        from app.chat_panel import _voice_mode
+        from app.reasoning_levels import voice_mode as _voice_mode
 
         mode = _voice_mode()
         if self.chat_panel is not None and mode != "muted":
@@ -1759,6 +1764,12 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         self.chat_panel.drop_attachment_by_name(name)
         self.chat_panel.show_error(f"{name} 没发出去：{reason}")
 
+    def _restore_draft(self, text: str) -> None:
+        """断线时没发出去的那句话：一字不差放回输入框，别让人重打。"""
+        if self.chat_panel is None:
+            return
+        self.chat_panel.set_input_text(text)
+
     def _note_voice_failure(self, msg: str) -> None:
         """语音出问题说给用户听：日志一份，输入框上方一条状态（不是聊天记录里的一行）。
 
@@ -2108,7 +2119,18 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
     def on_session_ready(self, result: dict) -> None:
         sid = str(result.get("session_id") or "")
         say(f"[会话] {sid}")
-        if sid:
+        switch_to = ""
+        if self._switch_pending and str(result.get("stored_session_id") or sid) == self._switch_pending:
+            switch_to, self._switch_pending = self._switch_pending, ""
+        if switch_to:
+            # 切场：引擎认下了才清屏、标当前。界面记存储 id——运行时 id 只活在后端进程里。
+            remember_session_id(switch_to)
+            if self.chat_panel is not None:
+                self.chat_panel.clear_conversation("切换会话")
+                self.chat_panel.set_current_session(switch_to)
+                self._history_initial_done = False
+            self.request_sessions()
+        elif sid:
             remember_session_id(sid)
             if self.chat_panel is not None:
                 self.chat_panel.set_current_session(sid)
@@ -2186,13 +2208,16 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
         """
         self.request_sessions()
         panel = self.chat_panel
+        if action == "delete" and panel is not None:
+            # 删的是不是正在聊的那场都要清草稿：会话没了，那半句留着也发不出去。
+            panel.drop_draft(session_id)
         if action == "delete" and panel is not None and panel.current_session() == str(session_id):
             remember_session_id("")
             panel.clear_conversation("删掉了正在聊的会话")
             panel.set_current_session("")
 
     def switch_session(self, session_id: str) -> None:
-        """点左栏里的一场：清屏挂过去，历史由 resume 的回包按页铺回来。"""
+        """点左栏里的一场：只记下想切到哪场，等引擎认下（`on_session_ready`）才清屏挂过去。"""
         panel = self.chat_panel
         if panel is None or not session_id or self.client is None or self._new_session_pending:
             return
@@ -2203,9 +2228,7 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             return
         self._stop_voice()
         say(f"[会话] 切到 {session_id}")
-        self._history_initial_done = False
-        panel.clear_conversation("切换会话")
-        panel.set_current_session(session_id)
+        self._switch_pending = session_id
 
     def on_history_count(self, count: int) -> None:
         """resume 只报了条数（引擎按 `defer_history` 省掉正文）：历史按页从 REST 取。"""
@@ -2323,6 +2346,11 @@ class FloatingAvatar(QtWidgets.QWidget):  # type: ignore[misc]
             panel.set_reasoning_state(
                 {"current": self._reasoning_current, "can_disable": self._can_disable_reasoning(),
                  "wire": self._reasoning_wire}
+            )
+        else:
+            # 解除待定但还没有档位：也得重画一次，否则菜单停在无勾选的样子。
+            panel.set_reasoning_state(
+                {"current": "", "can_disable": self._can_disable_reasoning(), "wire": self._reasoning_wire}
             )
 
     def on_reasoning_wire(self, wire: str) -> None:
@@ -2821,17 +2849,24 @@ def _setup_gui_log(root: Path) -> Path | None:
 
     pythonw 启动没有控制台，`print` 全丢；气泡这类「只在界面上体现」的问题
     出事时必须有地方能查，否则只能靠猜。
+
+    `main()` 会调两次（先仓库根，再显示配置解析出的 root）：第二次换了 root 就得把旧的
+    handler 摘掉重建，否则日志一直落在第一次那个目录里。
     """
     try:
         log_dir = root / "data" / "runtime"
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / "gui.log"
         root_logger = logging.getLogger()
-        if any(
-            isinstance(h, logging.FileHandler) and str(getattr(h, "baseFilename", "")).endswith("gui.log")
-            for h in root_logger.handlers
-        ):
-            return path
+        for handler in list(root_logger.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            if not str(getattr(handler, "baseFilename", "")).endswith("gui.log"):
+                continue
+            if Path(handler.baseFilename) == path:
+                return path
+            root_logger.removeHandler(handler)
+            handler.close()
         handler = logging.FileHandler(path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         root_logger = logging.getLogger()
@@ -2951,7 +2986,7 @@ def main() -> int:
             say(f"[待机视频] 启动失败，退回静态图：{idle_path}")
     else:
         say(f"[待机视频] 文件不存在，只用静态图：{idle_path}")
-    from app.chat_panel import _voice_mode
+    from app.reasoning_levels import voice_mode as _voice_mode
 
     if _voice_mode() == "interactive":
         window.preload_avatar()
@@ -3023,6 +3058,7 @@ def main() -> int:
     wire.window_read.connect(_answer_window_read)
     wire.ready.connect(_after_ready)
     wire.attachment_failed.connect(window._attachment_problem)
+    wire.draft_lost.connect(window._restore_draft)
     wire.sessions_panel.connect(window.on_sessions_panel)
     wire.session_changed.connect(window.on_session_changed)
     wire.session_ready.connect(window.on_session_ready)

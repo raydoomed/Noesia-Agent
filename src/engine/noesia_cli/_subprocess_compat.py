@@ -57,13 +57,6 @@ _DIFF_RENDERING_SUBCOMMANDS = frozenset({"diff", "show", "log", "blame"})
 _GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
 
-def run(cmd, **kwargs) -> NoReturn:
-    # Shim to suppress old updater work until relaunch. Do not start its installer.
-    from noesia_cli._old_updater import stop_for_relaunch
-
-    stop_for_relaunch()
-
-
 def harden_git_argv(args: Sequence[str]) -> list[str]:
     """Copy of subcommand-first git *args* (no leading ``"git"``) with :data:`NO_DRIVER_DIFF_FLAGS`
     inserted right after a diff-rendering subcommand; other subcommands are returned unchanged.
@@ -402,7 +395,7 @@ def expose_pm_git(project_root: Path) -> None:
 
     install.ps1 stages the pinned Git for Windows into PM's store for its own
     process only, and PM's facts never record it, so every later bare ``git``
-    (``noesia update``, the source-completion stamp, plugin installs, doctor)
+    (update, the source-completion stamp, plugin installs, doctor)
     died with ``[WinError 2]``. A git found under PM's store is that unrecorded
     copy inherited from the installer, so it is recorded too. Callers are
     explicit user actions (like ``ensure_tools_for_sync``), so acquire PM's git
@@ -813,7 +806,7 @@ def bounded_probe_run(
     ``communicate()`` after killing the direct child. Killing it can leave a descendant (``git.exe`` under a
     launcher shim, ``conhost.exe`` under wmic/powershell) holding duplicates of the captured stdout/stderr
     handles, so the pipes never reach EOF and the reader-thread join blocks forever. The wmic /
-    ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during ``noesia update`` on slow-WMI
+    ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during update on slow-WMI
     machines (#87134); the git probes hit it first (#68609 / #66037).
     """
     _popen_kwargs: dict = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {"process_group": 0}

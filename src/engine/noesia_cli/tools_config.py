@@ -33,24 +33,7 @@ from noesia_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
 
 
-def _pip_install(
-    args: list[str], *, timeout: int = 300, capture_output: bool = True
-) -> NoReturn:
-    # Shim to suppress old updater work until relaunch, not install or report success.
-    from noesia_cli._old_updater import stop_for_relaunch
-
-    stop_for_relaunch()
-
-
 logger = logging.getLogger(__name__)
-
-
-def install_cua_driver(*args, **kwargs) -> NoReturn:
-    # A running pre-PM updater can still import the vendor installer here.
-    # Stop it before any old retry or completion branch can run.
-    from noesia_cli._old_updater import stop_for_relaunch
-
-    stop_for_relaunch()
 
 # Platforms already warned about an all-invalid platform_toolsets list (warn once, not per resolution).
 _warned_invalid_platform_toolsets: set[str] = set()

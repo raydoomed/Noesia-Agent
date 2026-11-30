@@ -206,7 +206,7 @@ def mcp_discovery_in_flight() -> bool:
     """True if ANY background MCP discovery thread is still running: the late-refresh
     scheduler calls this regardless of surface, so it MUST consult both owners.
 
-    There are two independent discovery-thread owners by surface: the stdio ``noesia --tui`` path spawns ITS
+    There are two independent discovery-thread owners by surface: the stdio CLI path spawns ITS
     thread here (``_mcp_discovery_thread``), while the desktop app + dashboard WebSocket sidecar
     (``tui_gateway/ws.py``) and ``noesia dashboard`` spawn theirs via
     ``noesia_cli.mcp_startup.start_background_mcp_discovery``. The late-refresh scheduler imports this

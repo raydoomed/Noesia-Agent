@@ -1,4 +1,5 @@
-"""Stale git lock-file and aborted-fetch pack-debris recovery for update/check paths.
+"""Stale git lock-file and aborted-fetch pack-debris recovery for checkout maintenance paths (worktree
+ops, checkpoint repair).
 
 A killed ``git fetch`` can leave ``.git/shallow.lock`` behind (every later fetch fails with "Unable to
 create '.../shallow.lock': File exists") and ``tmp_pack_*`` files git itself never cleans up."""
@@ -11,7 +12,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Sequence
 
 from noesia_cli._subprocess_compat import (
     NO_LAZY_FETCH_ENV,
@@ -19,9 +20,13 @@ from noesia_cli._subprocess_compat import (
     noninteractive_git_env,
     windows_hide_flags,
 )
-from noesia_cli.update_custody import run_git
 
 logger = logging.getLogger(__name__)
+
+
+def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run git without the updater's custody fd/job (both retired with the updater)."""
+    return subprocess.run([*git_cmd, *args], **kwargs)
 
 # Folding ~100 small packs takes seconds, but the checkouts this exists for (thousands of packs,
 # tens of GiB) need a full repack. A killed fold restarts from scratch on every update and never
@@ -105,131 +110,6 @@ def clear_stale_git_locks(repo_root: Path, *, min_age_seconds: Optional[int] = N
         skip_msg="git process running; skipping stale-lock sweep",
         log_removed=lambda p, _size: logger.info("Removed stale git lock %s", p),
     )
-
-
-def release_dead_index_lock(repo_root: Path) -> bool:
-    """Drop ``.git/index.lock`` when the git that took it is proven gone, whatever its age.
-
-    A git killed while it held the index lock (an update's tree killed by the user, a probe killed
-    by its own timeout) leaves it behind, and every later merge/stash/reset refuses with "File
-    exists". The age floor above keeps such a lock for 10 minutes, so the next ``noesia update``
-    died at its fast-forward (#132089; the Windows crash cell ``mid_fetch``).
-
-    Two conditions, both required. A killed update run must be behind the lock
-    (:func:`_killed_update_owns`): necessary, never sufficient, since a user's ``git commit`` can take
-    the lock after that run died. And no git of ANY form may be working in this checkout: a
-    ``git commit`` waiting in the editor has closed its lock fd, so an absent fd proves nothing, and
-    it runs as ``git``, a dashed ``git-commit``, an alias or ``git.exe``. Linux reads every process's
-    cwd, path arguments and ``GIT_DIR`` through /proc (``_early_recovery._held_open`` with
-    ``any_git``); macOS keeps the lock while any git runs (``ps`` cannot say where); Windows scans
-    with psutil (:func:`_windows_git_in_checkout`). Whatever cannot be read keeps the lock. An
-    interrupted tree move owns its own lock judgement, so its marker defers to that repair.
-    """
-    from noesia_cli._early_recovery import _git_dir, _release_dead_index_lock, interrupted_pull_marker
-
-    root = Path(repo_root)
-    git_dir = _git_dir(root)
-    lock = git_dir / "index.lock"
-    if not lock.exists() or interrupted_pull_marker(root).exists():
-        return False
-    if not _killed_update_owns(lock):
-        return False
-    if os.name == "nt" and _windows_git_in_checkout(root) is not False:
-        return False
-    return _release_dead_index_lock(git_dir, root, any_git=True)
-
-
-def _receipt_time(value: object) -> Optional[float]:
-    from datetime import datetime
-
-    try:
-        return datetime.fromisoformat(str(value)).timestamp()
-    except (TypeError, ValueError):
-        return None
-
-
-def _killed_update_owns(lock: Path) -> bool:
-    """The last update run that started before ``lock`` was written died unfinished, its processes gone.
-
-    Read from the durable per-run records (read-only), not only ``latest.json``: a retry that kept
-    the then-live lock and failed replaced ``latest.json``, and the killed run's evidence must
-    still stand once the lock's git is gone. A run that started after the lock was written cannot
-    have left it, so a later run never discharges an earlier killed one.
-    """
-    import json
-
-    from noesia_cli import update_receipt
-
-    try:
-        written = lock.stat().st_mtime
-    except OSError:
-        return False
-    records: list[dict] = []
-    try:
-        for directory in update_receipt._receipt_dirs():
-            for path in directory.glob("update_*.json"):
-                try:
-                    record = json.loads(path.read_text(encoding="utf-8-sig"))
-                except (OSError, ValueError):
-                    continue
-                if isinstance(record, dict):
-                    records.append(record)
-    except OSError:
-        pass
-    latest = update_receipt.read_latest_receipt()
-    if isinstance(latest, dict):
-        records.append(latest)  # a store from before per-run records
-    runs: dict[str, tuple[float, dict]] = {}
-    for record in records:
-        started = _receipt_time(record.get("started_at"))
-        if started is None or started > written:
-            continue
-        key = str(record.get("update_id") or id(record))
-        held = runs.get(key)
-        # One run, several copies (its archive, latest.json, a profile mirror): a terminal copy wins.
-        if held is None or (held[1].get("outcome") in ("running", "interrupted")
-                            and record.get("outcome") not in ("running", "interrupted")):
-            runs[key] = (started, record)
-    if not runs:
-        return False
-    _started, last = max(runs.values(), key=lambda run: run[0])
-    return last.get("outcome") in ("running", "interrupted") and not update_receipt._owner_alive(last)
-
-
-def _windows_git_in_checkout(root: Path) -> bool | None:
-    """Whether any git (``git.exe``, a dashed ``git-<sub>.exe``) works in ``root``; None when unknowable.
-
-    Works in: its cwd, a path argument or a ``GIT_DIR``-style variable is inside the checkout or
-    its git dir, compared by path components (``noesia-backup`` is not inside ``noesia``). Scoped to
-    the checkout: a system-wide check would keep the lock whenever any editor or terminal elsewhere
-    runs git, which on Windows is most of the time. A git whose cwd cannot be read keeps the lock.
-    """
-    from noesia_cli._early_recovery import _NEVER_LOCKS, _checkout_places, _git_dir, _git_program, \
-        _git_subcommand_of, git_works_in
-
-    try:
-        import psutil
-    except ImportError:
-        return None
-    places = _checkout_places(root, _git_dir(Path(root)))
-    try:
-        for proc in psutil.process_iter(["pid", "name", "cwd", "cmdline", "environ"]):
-            info = proc.info
-            if info.get("pid") == os.getpid():
-                continue
-            args = [str(a) for a in info.get("cmdline") or () if a]
-            if _git_program(info.get("name") or "") is None and not (args and _git_program(args[0])):
-                continue
-            if _git_subcommand_of(args or [info.get("name") or ""]) in _NEVER_LOCKS:
-                continue
-            cwd = info.get("cwd")
-            if git_works_in(args or [info.get("name") or "git"], cwd, info.get("environ"), places):
-                return True
-            if not cwd and proc.is_running():
-                return None  # a git we cannot inspect may be working here
-    except Exception:  # health: allow BLE001 -- a failed scan keeps the lock, never drops it
-        return None
-    return False
 
 
 def _pack_dir(repo_root: Path) -> Path:
@@ -560,8 +440,8 @@ def prune_stale_shallow_grafts(repo_root: Path) -> int:
 
     Every ``git fetch --depth 1`` appends the fetched tip to ``.git/shallow`` as a new
     graft and never removes the previous one, so a long-lived shallow installer checkout
-    accumulates one graft per update check (57 observed in the wild). The stale grafts
-    break ``merge-base`` and push ``noesia update`` into the orphan-divergence reset path
+    accumulates one graft per ``--depth 1`` fetch (57 observed in the wild). The stale grafts
+    break ``merge-base`` and push the next install/repair cycle into the orphan-divergence reset path
     on every run. Keep only the boundaries that still protect referenced tips (HEAD,
     FETCH_HEAD, and every ref tip): the dropped commits are already unreachable and their
     objects are left for ``git gc``. Fetch reflogs naming a dropped graft are expired
@@ -789,11 +669,9 @@ def convert_treeless_checkout(repo_root: Path, **run_kwargs) -> bool:
 def convert_treeless_checkout_first(repo_root: Path) -> None:
     """Run the one-time conversion as the update's first new-code step. Never raises.
 
-    Both update hand-offs (``update_completion._prepare`` and an older updater's
-    ``_update_takeover.prepare``) call this before minutes of dependency work: a Desktop built before
-    the fix keeps walking history during that window, and on a treeless checkout every walk
-    downloads trees again (#129514: 434 GB, disk full mid-update). Runs in the dependency-free
-    bootstrap interpreter.
+    A Desktop built before the fix keeps walking history during that window, and on a treeless
+    checkout every walk downloads trees again (#129514: 434 GB, disk full mid-update). Runs in the
+    dependency-free bootstrap interpreter.
     """
     from noesia_cli._subprocess_compat import no_prompt_git_kwargs
 

@@ -41,7 +41,6 @@ logs_router = APIRouter()
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _collect_profile_gateway_topology_cached = late("_collect_profile_gateway_topology_cached", "noesia_cli.web_server_gateway")
 _config_profile_scope = late("_config_profile_scope", "noesia_cli.web_server_profiles")
-_dashboard_local_update_managed_externally = late("_dashboard_local_update_managed_externally", "noesia_cli.web_server_files")
 _load_configured_gateway_platforms = late("_load_configured_gateway_platforms", "noesia_cli.web_server_gateway")
 _probe_gateway_health = late("_probe_gateway_health", "noesia_cli.web_server_gateway")
 _require_token = late("_require_token")
@@ -122,7 +121,7 @@ async def get_health():
 
     ``commit`` is the code this process BOOTED from (``get_version_info`` is cached at
     ``web_server`` import): Desktop refuses to attach to a backend whose commit differs from
-    its checkout, so a serve that outlived ``noesia update`` is never re-adopted.
+    its checkout, so a serve that outlived update is never re-adopted.
     """
     info = get_version_info()
     return {"ok": True, "version": info.base_version, "displayVersion": info.display_version,
@@ -512,7 +511,7 @@ async def get_status(profile: Optional[str] = None):
         status = {
             "version": get_version_info().base_version, "release_date": __release_date__,
             "config_version": current_ver, "latest_config_version": latest_ver,
-            "can_update_noesia": not _dashboard_local_update_managed_externally(),
+            "can_update_noesia": False,
             "gateway_running": gateway_running, "gateway_state": gateway_state,
             "gateway_platforms": gateway["gateway_platforms"],
             "gateway_exit_reason": gateway["gateway_exit_reason"],

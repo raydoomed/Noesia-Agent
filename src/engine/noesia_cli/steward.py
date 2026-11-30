@@ -13,7 +13,7 @@ facts this branch already ships:
 
 A sealed tree (no ``.git``) belongs to a steward: only the steward removes
 or replaces its code. The refusal messages below always leave the user a
-working next step for their data (``noesia uninstall --data`` / the
+working next step for their data (``delete the Noesia data directory`` / the
 desktop app's Settings -> About page).
 """
 
@@ -31,7 +31,7 @@ STEWARD_DOCKER = "docker"
 STEWARD_NIX = "nix"
 STEWARD_APT_TERMUX = "apt-termux"
 
-# What `noesia update` says in a sealed tree, per steward — the refusal
+# What update says in a sealed tree, per steward — the refusal
 # table shared by the update admission gate. The fallback covers stewards
 # this build does not know (a newer package-manager value read by older
 # code).
@@ -63,7 +63,7 @@ STEWARD_UPDATE_MESSAGES = {
 SOURCE_ON_TERMUX_UPDATE_MESSAGE = (
     "✗ This Noesia is a source checkout running under Termux.\n"
     "\n"
-    "Source installs are not supported on Termux — `noesia update` would\n"
+    "Source installs are not supported on Termux — syncing dependencies would\n"
     "build Python packages on the device. Switch to the APT package:\n"
     "  pkg install noesia-agent"
 )
@@ -73,7 +73,7 @@ SOURCE_ON_TERMUX_UPDATE_COMMAND = "pkg install noesia-agent"
 _STEWARD_UPDATE_FALLBACK = (
     "✗ This Noesia install is managed by {steward}.\n"
     "\n"
-    "The tree has no git checkout, so `noesia update` cannot update it.\n"
+    "The tree has no git checkout, so it cannot be updated in place.\n"
     "Update it with the tool that installed it."
 )
 
@@ -82,7 +82,7 @@ _STEWARD_UPDATE_FALLBACK = (
 # desktop-app message is per-OS because each OS owns app removal
 # differently.
 _STEWARD_DELETE_DATA_PREAMBLE = "To delete your Noesia data (chats, configuration, etc),\n"
-_STEWARD_DELETE_DATA_CLI = "run:\n$ noesia uninstall --data\n"
+_STEWARD_DELETE_DATA_CLI = "delete the Noesia data directory\n"
 _STEWARD_DELETE_DATA_DESKTOP = "Open Noesia Desktop, go to Settings -> About, and delete your data from there.\n"
 
 _STEWARD_UNINSTALL_MESSAGES = {
@@ -158,7 +158,7 @@ _STEWARD_UNINSTALL_FALLBACK = (
 
 
 def steward_update_message(steward: str) -> str:
-    """The `noesia update` refusal text for a sealed tree."""
+    """The refusal text for a sealed tree that cannot be updated in place."""
     message = STEWARD_UPDATE_MESSAGES.get(steward)
     if message is not None:
         return message

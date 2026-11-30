@@ -398,10 +398,10 @@ def is_zeroed_sqlite_file(path: Path, *, probe_bytes: int = 100, force: bool = F
 _SQLITE_HEADER = b"SQLite format 3\0"
 
 # Above this size ``PRAGMA integrity_check`` (walks every b-tree page — minutes of pegged CPU on a
-# 30 GB state.db, reading as a hung ``noesia update``) is replaced by the O(1) header+schema probe.
+# 30 GB state.db, reading as a hung ``noesia backup``) is replaced by the O(1) header+schema probe.
 # Default ceiling above which ``PRAGMA integrity_check`` is skipped in favour of the (O(1)) header +
 # structural probe. Sessions databases in the tens of GB are normal for heavy users, so the size-unbounded
-# check is never an acceptable default on the update path. See #70553.
+# check is never an acceptable default on the backup path. See #70553.
 DEFAULT_INTEGRITY_CHECK_MAX_BYTES = 2 << 30  # 2 GiB
 
 
@@ -894,7 +894,6 @@ def run_import(args) -> Optional[int]:
         print()
         if not (noesia_root / "noesia-agent").is_dir():
             print("Note: The noesia-agent codebase was not included in the backup.")
-            print("  If this is a fresh install, run: noesia update")
 
         if restored_profiles:
             gw_profiles = [n for n, _ in restored_profiles]
@@ -1100,7 +1099,7 @@ def _revive_gateway_after_import(noesia_root: Path) -> None:
 # Critical state files (relative to NOESIA_HOME) for quick snapshots; everything else is
 # regeneratable or managed separately (skills, repo, sessions/). Entries may be files OR
 # directories (recursive); missing entries are skipped. Pairing data lives in platform JSON blobs
-# outside state.db, so it is listed explicitly — ``noesia update`` snapshots this set (#15733).
+# outside state.db, so it is listed explicitly — quick snapshots take this set (#15733).
 _QUICK_STATE_FILES = (
     "state.db", "config.yaml", ".env", "auth.json", "cron/jobs.json", "cron/executions.db",
     "gateway_state.json", "channel_directory.json", "channel_aliases.json", "processes.json",
@@ -1211,7 +1210,7 @@ def create_pre_update_backup(
     noesia_home: Optional[Path] = None, keep: int = _PRE_UPDATE_DEFAULT_KEEP) -> Optional[Path]:
     """Full zip backup to ``backups/pre-update-<timestamp>.zip``, auto-pruned; ``None`` if nothing
     was found, the backup failed, or it was incomplete (salvage kept as ``*.incomplete.zip``).
-    Never raises — ``noesia update`` continues anyway."""
+    Never raises — callers continue anyway."""
     return _create_prefixed_full_backup(noesia_home, _PRE_UPDATE_PREFIX, max(keep, 1), "pre-update", "backup")
 
 
@@ -1259,12 +1258,11 @@ def _create_quick_snapshot_locked(
 
     Args:
         max_file_size: When set, individual files larger than this many bytes
-            are skipped (with a printed warning) instead of copied. Used by
-            the pre-update safety snapshot so a multi-GB ``state.db`` can
-            never stall ``noesia update`` or silently eat disk — the small
-            pairing/cron/config files the snapshot exists to protect are
-            always captured. ``None`` (default) copies everything, which
-            preserves manual ``/snapshot`` and ``noesia backup --quick``
+            are skipped (with a printed warning) instead of copied, so a
+            multi-GB ``state.db`` can never stall a snapshot or silently eat
+            disk — the small pairing/cron/config files the snapshot exists to
+            protect are always captured. ``None`` (default) copies everything,
+            which preserves manual ``/snapshot`` and ``noesia backup --quick``
             behavior.
 
     Returns:
@@ -1708,7 +1706,7 @@ def restore_cron_jobs_if_emptied(
     snapshot_id: str,
     noesia_home: Optional[Path] = None,
 ) -> Optional[dict[str, Any]]:
-    """Safety net for silent cron-job loss across ``noesia update``.
+    """Safety net for silent cron-job loss, compared against a snapshot taken minutes earlier.
 
     Config-version migrations have been observed to leave ``cron/jobs.json``
     valid-but-empty after an update, silently dropping every scheduled job
@@ -1897,7 +1895,7 @@ def restore_config_model_settings_if_rewritten(
     snapshot_id: str,
     noesia_home: Optional[Path] = None,
 ) -> Optional[dict[str, Any]]:
-    """Safety net for silent config.yaml model/MoA loss across ``noesia update``.
+    """Safety net for silent config.yaml model/MoA loss, compared against a snapshot taken minutes earlier.
 
     Desktop update/repair cycles have been observed to rewrite user-set
     ``model.provider``/``model.default`` and drop the ``moa:`` section
@@ -1907,8 +1905,8 @@ def restore_config_model_settings_if_rewritten(
     silently changes paid inference behavior machine-wide.
 
     Mirrors :func:`restore_cron_jobs_if_emptied`: compare the *current*
-    config against the pre-update snapshot taken minutes earlier by this
-    same update run, and restore only the protected keys — never the whole
+    config against the pre-update snapshot taken minutes earlier by the
+    caller, and restore only the protected keys — never the whole
     file — when a value the user had set was changed or dropped. Everything
     the update legitimately wrote (version stamps, new sections) is left in
     place.

@@ -66,19 +66,6 @@ _APPROVE_CHOICE_BY_ARG = {**dict.fromkeys(("always", "permanent", "permanently")
                           **dict.fromkeys(("session", "ses"), "session")}
 
 
-_WINDOWS_UPDATE_HELPER = """
-import os, subprocess, sys
-output_path, exit_code_path, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
-env = dict(os.environ, PYTHONUNBUFFERED="1")
-with open(output_path, "wb") as f:
-    rc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env).wait(timeout=3600)
-# Temp + replace: the gateway watcher polls the exit code and reads an empty file as failure.
-with open(exit_code_path + ".tmp", "w", encoding="utf-8") as f:
-    f.write(str(rc))
-os.replace(exit_code_path + ".tmp", exit_code_path)
-""".strip()
-
-
 def _nested_dict(root: dict, *keys: str) -> dict:
     """Walk/create ``root[k1][k2]...`` as dicts, replacing any non-dict value on the path."""
     for k in keys:
@@ -122,38 +109,6 @@ def _restart_notify_payload(event: MessageEvent) -> dict:
                 ("profile", getattr(source, "profile", None)))
     data.update({k: v for k, v in optional if v})
     return data
-
-
-def _spawn_detached_update(noesia_cmd, output_path, exit_code_path) -> None:
-    """Spawn ``noesia update --gateway`` detached so it survives the gateway restart it may trigger.
-    setsid is portable (works where ``systemd-run --user`` lacks a D-Bus session); ``--gateway``
-    enables file-based IPC so interactive prompts are forwarded; PYTHONUNBUFFERED lets the gateway
-    stream output live.  Windows has no setsid: an inline helper runs the updater as a module under
-    this interpreter (not venv\\Scripts\\noesia.exe — that shim holds its own file open, and the
-    update must replace it), redirects both outputs to one file and writes the exit code."""
-    import shutil
-    import subprocess
-    if sys.platform == "win32":
-        from noesia_cli._subprocess_compat import windows_detach_popen_kwargs
-        subprocess.Popen(
-            [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
-             sys.executable, "-m", "noesia_cli.main", "update", "--gateway"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **windows_detach_popen_kwargs())
-        return
-    noesia_cmd_str = " ".join(shlex.quote(part) for part in noesia_cmd)
-    update_cmd = (
-        f"PYTHONUNBUFFERED=1 {noesia_cmd_str} update --gateway"
-        f" > {shlex.quote(str(output_path))} 2>&1; "
-        # Avoid `status=$?`: `status` is read-only in zsh and this template is reused in
-        # macOS/zsh operator wrappers, so keep it zsh-safe even though bash runs it here.
-        # Temp + mv: the gateway watcher polls the exit code and reads an empty file as failure.
-        f"rc=$?; printf '%s' \"$rc\" > {shlex.quote(str(exit_code_path) + '.tmp')}"
-        f" && mv -f {shlex.quote(str(exit_code_path) + '.tmp')} {shlex.quote(str(exit_code_path))}")
-    # Preferred: setsid creates a new session, fully detached; fallback start_new_session=True
-    # calls os.setsid() in the child.
-    setsid_bin = shutil.which("setsid")
-    argv = [setsid_bin, "bash", "-c", update_cmd] if setsid_bin else ["bash", "-c", update_cmd]
-    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def _home_thread_from_source(source) -> Optional[str]:
@@ -1310,74 +1265,3 @@ class GatewaySlashCommandsMixin(
         # ``get_noesia_home()`` and uploads them to a public paste. Losing the contextvar override
         # would publish the DEFAULT profile's diagnostics from another profile's chat.
         return await self._run_in_executor_with_context(_collect_and_upload)
-
-    async def _handle_update_command(self, event: MessageEvent) -> str:
-        """Handle /update — spawn ``noesia update`` detached (``setsid``) so it survives the gateway
-        restart it may trigger; marker files let this or the next gateway process notify the user."""
-        import json
-        from gateway.run import _noesia_home, _resolve_noesia_bin
-        from noesia_cli.config import is_managed, format_managed_message
-        # Block non-messaging platforms (API server, webhooks, ACP); plugin platforms with
-        # allow_update_command=True are also allowed.
-        src = event.source
-        if src.platform not in self._UPDATE_ALLOWED_PLATFORMS:
-            try:
-                from gateway.platform_registry import platform_registry
-                entry = platform_registry.get(src.platform.value)
-                if not entry or not entry.allow_update_command:
-                    return t("gateway.update.platform_not_messaging")
-            except Exception:
-                return t("gateway.update.platform_not_messaging")
-        if is_managed():
-            return f"✗ {format_managed_message(t('gateway.update.managed_action'))}"
-
-        from noesia_constants import repo_root
-
-        project_root = repo_root()
-
-        # Not a git-managed install (docker/nix/desktop-app/source): refuse
-        # with the steward's own update mechanism instead of git-pulling a
-        # tree `noesia update` does not own.
-        try:
-            from noesia_cli.config import (
-                detect_install_method,
-                recommended_update_command_for_method,
-            )
-
-            method = detect_install_method(project_root)
-            if method not in {"git", "unknown"}:
-                return t("gateway.update.not_applicable", method=method,
-                         command=recommended_update_command_for_method(method))
-        except Exception:
-            pass  # config unreadable — fall through to the .git check below
-
-        git_dir = project_root / '.git'
-
-        if not git_dir.exists():
-            return t("gateway.update.not_git_repo")
-        noesia_cmd = _resolve_noesia_bin()
-        if not noesia_cmd:
-            return t("gateway.update.noesia_cmd_not_found")
-        pending_path = _noesia_home / ".update_pending.json"
-        output_path = _noesia_home / ".update_output.txt"
-        exit_code_path = _noesia_home / ".update_exit_code"
-        pending = {
-            "platform": src.platform.value, "chat_id": src.chat_id, "chat_type": src.chat_type,
-            "user_id": src.user_id, "session_key": self._session_key_for_source(src),
-            "timestamp": datetime.now().isoformat()}
-        # ``profile``: the update watcher (possibly the NEXT gateway process) must answer through the
-        # requester's own profile bot, not the default profile's adapter for the same platform.
-        pending.update({k: v for k, v in (("thread_id", src.thread_id), ("message_id", event.message_id),
-                                          ("profile", getattr(src, "profile", None))) if v})
-        _tmp_pending = pending_path.with_suffix(".tmp")
-        _tmp_pending.write_text(json.dumps(pending), encoding="utf-8")
-        _tmp_pending.replace(pending_path)
-        exit_code_path.unlink(missing_ok=True)
-        try:
-            _spawn_detached_update(noesia_cmd, output_path, exit_code_path)
-        except Exception as e:
-            pending_path.unlink(missing_ok=True)
-            exit_code_path.unlink(missing_ok=True)
-            return t("gateway.update.start_failed", error=e)
-        self._schedule_update_notification_watch()
-        return t("gateway.update.starting")

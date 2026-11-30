@@ -1342,7 +1342,7 @@ def _configured_plugin_inputs() -> Path | None:
         logger.warning(
             "Legacy NeMo Relay exporter variables are set but no %s was provided. %s no longer configure "
             "Relay exporters; any standard user or system plugins.toml still applies. Run `noesia migrate "
-            "relay` (or `noesia update`, which runs it for every profile) to generate %s and select it in .env.",
+            "relay` to generate %s and select it in .env.",
             RELAY_PLUGINS_CONFIG_ENV,
             ", ".join(legacy_vars),
             get_noesia_home() / "relay-plugins.toml",

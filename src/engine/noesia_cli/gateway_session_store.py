@@ -518,7 +518,7 @@ def _check_resume_launch(launch, snapshot):
 def move_cli_workspace(cli, wt_info):
     """``/worktree new``: the session's tools run in the gateway under the cwd frozen in its policy, so
     move that first (``session.mutate workspace``, Desktop's Move to project; a refusal raises before
-    anything moved). The moved session resumes in the tree, so it is recorded as a ``--tui -w`` tree is:
+    anything moved). The moved session resumes in the tree, so it is recorded as a ``-w`` tree is:
     quit removes it when clean and a resume recreates it (N8). Then this process's cwd and TERMINAL_CWD
     follow, so a later /new creates its session from the tree; a chdir OSError leaves both where they
     were (the gateway session has moved by then)."""
@@ -539,12 +539,12 @@ def session_store():
 def create_titled_session(title):
     """``chat -c <title> --create-if-missing`` for the classic CLI: the gateway's ``session.create``
     with ``title`` (it resolves-or-creates under one owner lock), so this process writes no row.
-    Main's ``_create_titled_session`` minted the id and wrote the row itself, with no cwd stamp
+    The classic CLI used to mint the id and write the row itself, with no cwd stamp
     (``row_cwd`` ""). Returns the id, or None when the gateway refused (the caller prints main's
     "could not be created" copy)."""
     params = _creation_policy({})
     params["cwd"] = os.path.realpath(os.getenv("TERMINAL_CWD") or os.getcwd())
-    params["source"] = "cli"  # main's titled row is `cli` (noesia_cli.main._create_titled_session)
+    params["source"] = "cli"  # main's titled row is `cli`
     params["row_cwd"] = ""
     try:
         store = session_store()

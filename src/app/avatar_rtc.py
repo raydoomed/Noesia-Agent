@@ -681,7 +681,9 @@ class AvatarRtc(QtCore.QObject):
             target = self._target
             step = 1
             if target is not None and target.width() > 0:
-                step = max(1, width // (target.width() * 4))
+                # 整数倍跳采：888 画到 360 就跳 2（全幅转一次约 30ms，跳 2 只要 8ms），
+                # 888 画到 480 不跳。显示画幅仍由下面的 scaled 保证。
+                step = max(1, width // target.width())
             rgb = _i420_to_rgb(y, u, v, width, height, stride_y, stride_u, stride_v, step)
             rgb_h, rgb_w = rgb.shape[:2]
             image = QtGui.QImage(

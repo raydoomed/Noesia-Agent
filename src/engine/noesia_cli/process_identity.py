@@ -385,6 +385,16 @@ def ledger_entries(
     ]
 
 
+def entry_still_running(entry: dict) -> bool:
+    """Is the ledger *entry*'s process still the recorded incarnation (``None`` from psutil
+    counts as running)? An entry without a recorded ``create_time`` keeps the 2 s epoch match,
+    so a clock step reads it as a reused pid."""
+    pid = entry.get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    return _pid_alive_matches(pid, entry.get("create_time")) is not False
+
+
 def spawner_is_dead(entry: dict) -> Optional[bool]:
     """Is the recorded spawner of this entry provably gone? ``None`` when unrecorded/unprovable."""
     spawner_pid = entry.get("spawner_pid")

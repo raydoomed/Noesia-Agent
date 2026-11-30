@@ -144,21 +144,6 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         "Reasoning effort for delegated subagents",
         "", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
     ),
-    "updates.non_interactive_local_changes": _select(
-        "When the chat app / gateway updates Noesia (no terminal prompt), "
-        "what to do with uncommitted local source edits. 'stash' keeps them "
-        "and re-applies them after the update; 'discard' throws them away. "
-        "Terminal updates always ask, regardless of this setting.",
-        "stash", "discard",
-    ),
-    "updates.refresh_cua_driver": {
-        "type": "boolean",
-        "description": (
-            "Refresh an already-installed cua-driver during noesia update. "
-            "Disable this on non-admin macOS accounts where /Applications is "
-            "not writable."
-        ),
-    },
     "browser.headed": {
         "type": "boolean",
         "description": "Run the local browser in headed mode (visible window). Also keeps the window open between turns; idle sessions are still reaped after browser.inactivity_timeout.",
@@ -201,7 +186,6 @@ _CATEGORY_MERGE: dict[str, str] = {
     "prompt_caching": "agent",
     "bot_mode": "agent",
     "goals": "agent",
-    "updates": "general",
     "onboarding": "agent",
     "telegram": "discord",
     "mcp": "agent",
@@ -575,7 +559,7 @@ def _dashboard_code_skew_guard() -> Optional[str]:
     """Return a "restart required" message when this process runs stale code, else None.
 
     Long-lived dashboard / Desktop-owned ``noesia serve`` processes freeze ``sys.modules``
-    at boot; after ``noesia update`` replaces the checkout, a first-time lazy import can
+    at boot; after update replaces the checkout, a first-time lazy import can
     resolve a fresh consumer module against a stale cached dependency -> ImportError.
     Mirrors the gateway's ``_model_switch_skew_guard``: refuse the risky call with an
     actionable message. Never a false positive (non-git installs return None).

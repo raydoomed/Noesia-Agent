@@ -25,6 +25,31 @@ _log = logging.getLogger("noesia_cli.web_server")
 _DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES = 1024 * 1024
 
 
+def _needs_sudo(scope: str) -> bool:
+    return (
+        scope == "system"
+        and hasattr(os, "geteuid")
+        and os.geteuid() != 0  # windows-footgun: ok — systemd path, Linux-only
+    )
+
+
+def _sudo_noninteractive_ok(targeted_probe: list) -> bool:
+    """True when this user can elevate without a prompt.
+
+    ``sudo -n true`` first; a refusal is inconclusive because a NOPASSWD sudoers entry scoped
+    to one command (the hardened shape) rejects the blanket probe, so fall back to running
+    ``sudo -n <targeted_probe>`` — callers pass a non-destructive stand-in for the argv they
+    are about to elevate.
+    """
+    try:
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5, check=False).returncode == 0:
+            return True
+        # Blanket sudo refused — a targeted NOPASSWD sudoers entry may still work.
+        return subprocess.run(["sudo", "-n", *targeted_probe], capture_output=True, timeout=5, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _read_dashboard_json_response(response) -> Any:
     """Read a JSON HTTP response body with a hard size cap (issue #54808)."""
     raw = response.read(_DASHBOARD_JSON_RESPONSE_BODY_MAX_BYTES + 1)
@@ -441,11 +466,9 @@ def _action_targets_system_gateway(subcommand: list[str]) -> bool:
 
     Scope is decided by the CLI's own picker (``_select_systemd_scope``) evaluated for the profile
     the action addresses, not by "a system unit exists": a host carrying both units resolves to the
-    user unit, which the dashboard user operates unelevated. Same root/sudo posture as the
-    ``noesia update`` fleet restart (``update_cmd_fleet._needs_sudo`` / ``_sudo_noninteractive_ok``).
+    user unit, which the dashboard user operates unelevated. Same root/sudo posture as
+    ``_needs_sudo`` / ``_sudo_noninteractive_ok`` apply in this module.
     """
-    from noesia_cli.update_cmd_fleet import _needs_sudo
-
     if not _needs_sudo("system"):
         return False
     try:
@@ -499,10 +522,8 @@ def _spawn_noesia_action(
         # NOESIA_HOME past sudo's env_reset and reads SUDO_USER for the service identity.
         # ``-n`` never prompts (stdin is DEVNULL anyway); without a passwordless path the
         # REQUEST fails instead of reporting a started action whose child refuses. Same
-        # two-step gate as the ``noesia update`` fleet restart: a refused blanket probe falls
+        # two-step gate as the update fleet restart: a refused blanket probe falls
         # back to ``sudo -l`` on the exact argv, so a command-scoped NOPASSWD entry qualifies.
-        from noesia_cli.update_cmd_fleet import _sudo_noninteractive_ok
-
         if not _sudo_noninteractive_ok(["-l", "--", *cmd]):
             message = (
                 f"{name} targets the system-scope gateway service, which requires root, and "

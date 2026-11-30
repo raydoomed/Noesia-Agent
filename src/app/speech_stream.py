@@ -81,20 +81,28 @@ class Resampler:
         self.step = source_rate / target_rate
         self.buffer = np.zeros(0, dtype=np.float32)
         self.phase = 0.0
-        if self.step != 1.0:
-            # 降采样要抗混叠、升采样要压镜像：两边都按较低那个采样率的奈奎斯特切一刀。
-            low = min(source_rate, target_rate) / max(source_rate, target_rate)
+        self._taps: Any = None
+        self._zi = np.zeros(100, dtype=np.float64)
+        self._out_taps: Any = None
+        self._out_zi = np.zeros(100, dtype=np.float64)
+        if self.step > 1.0:
+            # 降采样：切在目标奈奎斯特（按源速率的奈奎斯特换算），不然源里的高频折回来。
             self._taps = firwin(
-                101, 0.9 * low, window=cast(Any, ("kaiser", 8.0))
+                101, 0.9 * target_rate / source_rate, window=cast(Any, ("kaiser", 8.0))
             )
-            self._zi = np.zeros(len(self._taps) - 1, dtype=np.float64)
+        elif self.step < 1.0:
+            # 升采样：插值本身会造出镜像（16k 的 7k 在 24k 里落在 9k），只能在插值之后压，
+            # 切点取源奈奎斯特——那是原来那一路的真上限。
+            self._out_taps = firwin(
+                101, 0.9 * source_rate / target_rate, window=cast(Any, ("kaiser", 8.0))
+            )
 
     def push(self, pcm: bytes) -> bytes:
         """喂一段原始 PCM，返回重采样后的 24k PCM（可能为空，凑不满一个点）。"""
         if not pcm or self.step == 1.0:
             return pcm
         fresh = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-        if self.step != 1.0:
+        if self._taps is not None:
             fresh, self._zi = lfilter(self._taps, [1.0], fresh, zi=self._zi)
         block = np.concatenate([self.buffer, fresh])
         out: list[float] = []
@@ -107,7 +115,10 @@ class Resampler:
             cut = int(self.phase)
             self.buffer = block[cut:]
             self.phase -= cut
-            values = np.clip(np.array(out, dtype=np.float32), -32768, 32767)
+            values = np.array(out, dtype=np.float64)
+            if self._out_taps is not None:
+                values, self._out_zi = lfilter(self._out_taps, [1.0], values, zi=self._out_zi)
+            values = np.clip(values, -32768, 32767)
             return values.astype(np.int16).tobytes()
         self.buffer = block
         return b""

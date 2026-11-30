@@ -79,7 +79,7 @@ def refusal_lines(verb: str, homes: list[Path], *, flag_hint: str = f"noesia gat
 
 
 def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> list[str]:
-    from noesia_cli.update_cmd_drain_report import describe_active_work_unit
+    from noesia_cli.gateway import describe_active_work_unit
 
     units = [u for u in work.get("active_work") or [] if isinstance(u, dict)]
     count = max(len(units), int(work.get("active_agents") or 0))

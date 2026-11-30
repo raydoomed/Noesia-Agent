@@ -160,7 +160,7 @@ def _run_blank_slate_setup(config: dict, noesia_home, is_existing: bool):
         _blank_slate_walkthrough(config, noesia_home)
         return
     save_config(config)
-    # Blank Slate means no bundled skills; record the opt-out so future `noesia update` runs
+    # Blank Slate means no bundled skills; record the opt-out so future update runs
     # don't re-inject them.
     _set_bundled_skills_opt_out(True, "skill opt-out")
     _blank_slate_done(config, noesia_home, "  Enable tools:        noesia tools", "  Enable plugins:      noesia plugins",
@@ -183,8 +183,8 @@ def _blank_slate_walkthrough(config: dict, noesia_home):
 
     def _opted_out(_result) -> None:
         _info("No skills seeded (except the essential `noesia-agent`",
-              "skill). A .no-bundled-skills marker keeps future",
-              "`noesia update` runs from re-injecting them. Opt back in any",
+              "skill). A .no-bundled-skills marker keeps bundled skills",
+              "from being re-seeded. Opt back in any",
               "time with `noesia skills opt-in --sync`.")
 
     # Seeding first clears any stale opt-out marker; declining sets it (essential skills still seed).

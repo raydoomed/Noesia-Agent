@@ -103,11 +103,61 @@ def _localize_images(text: str) -> str:
     return "".join(out)
 
 
+_IMG_PREFIX = re.compile(r"!\[[^\]\n]*\]\(")
+_TITLE_TAIL = re.compile(r"(\s+)(\"[^\"\n]*\"|'[^'\n]*')\Z")
+
+
+def _wrap_spaced_dests(text: str) -> str:
+    """路径里带空格的图目标包成 `<…>`：CommonMark 的裸目标不许有空格，不包就整段退回字面文本。
+
+    目标按括号配对取整（`D:/a (1).png` 不许在第一个 `)` 处截断），尾随 title 原样留在外面。
+    引号不闭合的（`![x](D:/a b.png "见1)")`）不碰：那是坏写法，整条该原样露出来。
+    """
+    scan = masked(text)
+    out: list[str] = []
+    last = 0
+    for match in _IMG_PREFIX.finditer(scan):
+        start = match.end()
+        if start >= len(scan) or scan[start] == "<":
+            continue
+        depth = 0
+        end = start
+        while end < len(scan):
+            char = scan[end]
+            if char == "\n":
+                break
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            end += 1
+        if end >= len(scan) or scan[end] != ")":
+            continue
+        dest = text[start:end]
+        title = ""
+        tail = _TITLE_TAIL.search(dest)
+        if tail is not None:
+            dest, title = dest[: tail.start()], tail.group(0)
+        elif '"' in dest or re.search(r"\s'", dest):
+            # 引号没闭合（`… "见1)` / `… '见1)`）：坏写法，整条原样露出来
+            continue
+        if " " not in dest:
+            continue
+        out.append(text[last:start])
+        out.append(f"<{dest}>")
+        out.append(title)
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def inline(text: str) -> str:
     """一段普通文字的行内渲染（粗体、行内代码、链接、公式）；不含外层段落标签。"""
     if not text.strip():
         return ""
-    protected, holders = _protect_math(_localize_images(text))
+    protected, holders = _protect_math(_wrap_spaced_dests(_localize_images(text)))
     try:
         markup = _parser().renderInline(protected)
     except Exception:  # noqa: BLE001
@@ -274,7 +324,7 @@ def block(text: str) -> str:
     """整段结构（列表 / 表格 / 代码块 / 标题 / 公式）的渲染。"""
     if not text.strip():
         return ""
-    protected, holders = _protect_math(_localize_images(text))
+    protected, holders = _protect_math(_wrap_spaced_dests(_localize_images(text)))
     try:
         markup = _zero_block_margins(
             _style_links(_style_quotes(_style_tables(_unwrap_pre(_parser().render(protected)))))

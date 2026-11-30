@@ -265,7 +265,7 @@ def detect_install_method(project_root: Optional[Path] = None) -> str:
     ``$NOESIA_HOME/.install_method`` -> managed marker -> /nix/store path -> .git dir -> unknown.
     The stamp lives next to the code because NOESIA_HOME is shared data: a container and a host
     install can bind-mount the same home, so a home-scoped ``docker`` stamp would make the host
-    ``noesia update`` refuse to run. A legacy ``docker`` value is therefore ignored unless we are
+    update refuse to run. A legacy ``docker`` value is therefore ignored unless we are
     really inside a container, and being in a container alone never implies 'docker'.
 
     Source installers clone a git checkout and publish ``install-stamp.json``;
@@ -333,53 +333,7 @@ def recommended_update_command_for_method(method: str) -> str:
     """Return the update command or guidance for a given install method."""
     if is_nix_install_method(method):
         return _NIX_UPDATE_MSG
-    return _UPDATE_COMMAND_BY_METHOD.get(method, "noesia update")
-
-
-def recommended_update_command() -> str:
-    """Return the best update command for the current installation.
-    Managed state wins over the code-scoped stamp: a managed install can carry a stale stamp
-    naming an update path the managed guard refuses."""
-    return get_managed_update_command() or recommended_update_command_for_method(
-        detect_install_method(get_project_root()))
-
-
-# Shared by ``cmd_update`` and ``_cmd_update_check`` (noesia_cli/main.py) so the wording never
-# forks. The published image excludes ``.git``, so the git update path can never succeed there
-# and the generic "reinstall via install.sh" fallback would install a NEW host-side Noesia.
-_DOCKER_UPDATE_MESSAGE = """\
-✗ ``noesia update`` doesn't apply inside the Docker container.
-
-Noesia Agent runs as a published image (noesia-agent), not a
-git checkout — the container has no working tree to pull into.  Update by
-pulling a fresh image and restarting your container instead:
-
-  docker pull noesia-agent:latest
-  # then restart whatever started the container, e.g.:
-  docker compose up -d --force-recreate noesia-agent
-  # or, for ad-hoc runs, exit the current container and `docker run` again
-
-Verify the new version after restart:
-  docker run --rm noesia-agent:latest --version
-
-Notes:
-  • If you pinned a specific tag (e.g. ``:v0.14.0``) the ``:latest`` tag
-    won't move your container — pull the newer tag you actually want, or
-    switch to ``:latest`` / ``:main`` for rolling updates.  See available
-    tags at https://noesia.invalid/docs/container-tags
-  • On a ``-desktop`` tag (the one carrying Bot Screen)?  Keep the suffix:
-    the unsuffixed image has no Xvnc/Xfce and no sudo to add them, so
-    pulling it stops the bots' screens from starting.
-  • Your config and session history live under ``$NOESIA_HOME`` (``/opt/data``
-    in the container, typically bind-mounted from the host) and persist
-    across image upgrades — re-pulling doesn't lose any state.
-  • Running a fork?  Build your own image with this repo's ``Dockerfile``
-    and replace the ``docker pull`` step with your build/push pipeline."""
-
-
-def format_docker_update_message() -> str:
-    """Return the user-facing message for ``noesia update`` inside Docker."""
-    return _DOCKER_UPDATE_MESSAGE
+    return _UPDATE_COMMAND_BY_METHOD.get(method, "reinstall Noesia from the install source")
 
 
 def format_managed_message(action: str = "modify this Noesia installation") -> str:
@@ -932,7 +886,7 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
     try:
         all_vars = discover_all_skill_config_vars()
     except Exception as e:
-        # A malformed SKILL.md must never break `noesia update`; this prompting is a nicety.
+        # A malformed SKILL.md must never break update; this prompting is a nicety.
         logger.debug("discover_all_skill_config_vars failed: %s", e)
         return []
     if not all_vars:
@@ -2539,7 +2493,7 @@ def load_env() -> dict[str, str]:
 
 
 def _parse_env_value(raw_value: str) -> str:
-    """Frozen compat surface name (tests/compat/old_updater_surface.json).
+    """Frozen compat surface name for pre-PM updaters.
 
     Pre-PM updaters lazy-import ``noesia_cli.config._parse_env_value`` after the
     checkout swap. The tokenizer moved to ``agent.secret_scope._parse_env_value``

@@ -1342,8 +1342,6 @@ class FeishuAdapter(BasePlatformAdapter):
         # Button-card state: id → {session_key, message_id, chat_id}
         self._approval_state: dict[int, dict[str, str]] = {}
         self._approval_counter = itertools.count(1)
-        self._update_prompt_state: dict[int, dict[str, str]] = {}
-        self._update_prompt_counter = itertools.count(1)
         # Reaction deletion needs the opaque reaction_id from create, cached per message_id.
         self._pending_processing_reactions: OrderedDict[str, str] = OrderedDict()
         self._load_seen_message_ids()
@@ -1812,35 +1810,6 @@ class FeishuAdapter(BasePlatformAdapter):
         return result
 
     @staticmethod
-    def _build_update_prompt_card(*, prompt: str, default: str, prompt_id: int) -> dict[str, Any]:
-        default_hint = t("platform.feishu.update_prompt.default_hint", default=default) if default else ""
-
-        def _btn(label: str, answer: str, btn_type: str) -> dict:
-            return _card_button(label, btn_type, {"noesia_update_prompt_action": answer, "update_prompt_id": prompt_id})
-
-        actions = [_btn(t("platform.feishu.update_prompt.answer_yes"), "y", "primary"),
-                   _btn(t("platform.feishu.update_prompt.answer_no"), "n", "danger")]
-        return _card(t("platform.feishu.update_prompt.title"), "orange", f"{prompt}{default_hint}", actions=actions)
-
-    async def send_update_prompt(
-        self, chat_id: str, prompt: str, default: str = "", session_key: str = "",
-        metadata: Optional[dict[str, Any]] = None,
-    ) -> SendResult:
-        """Send an interactive update prompt with Yes/No buttons."""
-        if not self._client:
-            return SendResult(success=False, error="Not connected")
-        try:
-            prompt_id = next(self._update_prompt_counter)
-            card = self._build_update_prompt_card(prompt=prompt, default=default, prompt_id=prompt_id)
-            return await self._send_interactive_card(
-                chat_id, card, metadata, "send_update_prompt failed",
-                state_map=self._update_prompt_state, state_id=prompt_id, session_key=session_key,
-            )
-        except Exception as exc:
-            logger.warning("[Feishu] send_update_prompt failed: %s", exc)
-            return SendResult(success=False, error=str(exc))
-
-    @staticmethod
     def _build_resolved_approval_card(*, choice: str, user_name: str) -> dict[str, Any]:
         """Raw card JSON shown in place of the buttons once an approval is resolved."""
         icon = "❌" if choice == "deny" else "✅"
@@ -1848,20 +1817,6 @@ class FeishuAdapter(BasePlatformAdapter):
         label = t(key)
         return _card(f"{icon} {label}", "red" if choice == "deny" else "green",
                      t("platform.feishu.approval.resolved_by_user", icon=icon, label=label, user=user_name))
-
-    @staticmethod
-    def _build_resolved_update_prompt_card(*, answer: str, user_name: str) -> dict[str, Any]:
-        yes = answer == "y"
-        title = t("platform.feishu.update_prompt.answered_title", icon="✅" if yes else "❌",
-                  answer=t("platform.feishu.update_prompt.word_yes" if yes else "platform.feishu.update_prompt.word_no"))
-        return _card(title, "green" if yes else "red", t("platform.feishu.update_prompt.answered_by", user=user_name))
-
-    @staticmethod
-    def _write_update_prompt_response(answer: str) -> None:
-        response_path = get_noesia_home() / ".update_response"
-        tmp_path = response_path.with_suffix(".tmp")
-        tmp_path.write_text(answer, encoding="utf-8")
-        tmp_path.replace(response_path)
 
     async def send_voice(
         self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
@@ -2204,8 +2159,6 @@ class FeishuAdapter(BasePlatformAdapter):
         if isinstance(action_value, dict):
             if action_value.get("noesia_action"):
                 return self._handle_approval_card_action(event=event, action_value=action_value, loop=loop)
-            if action_value.get("noesia_update_prompt_action"):
-                return self._handle_update_prompt_card_action(event=event, action_value=action_value, loop=loop)
         self._submit_on_loop(loop, self._handle_card_action_event(data))
         return self._card_response()
 
@@ -2293,29 +2246,6 @@ class FeishuAdapter(BasePlatformAdapter):
             return self._card_response()
         return self._card_response(self._build_resolved_approval_card(choice=choice, user_name=user_name))
 
-    def _handle_update_prompt_card_action(self, *, event: Any, action_value: dict[str, Any], loop: Any) -> Any:
-        """Schedule update prompt resolution and build the synchronous callback response."""
-        prompt_id = action_value.get("update_prompt_id")
-        if prompt_id is None:
-            logger.debug("[Feishu] Card action missing update_prompt_id, ignoring")
-            return self._card_response()
-        state = self._update_prompt_state.get(prompt_id)
-        if not state:
-            logger.debug("[Feishu] Update prompt %s already resolved or unknown", prompt_id)
-            return self._card_response()
-        answer = str(action_value.get("noesia_update_prompt_action", "") or "").strip().lower()
-        if answer not in {"y", "n"}:
-            logger.debug("[Feishu] Card action has invalid update prompt answer=%r", answer)
-            return self._card_response()
-        checked = self._validate_card_action(event=event, state=state, label="update prompt", ident=prompt_id)
-        if checked is None:
-            return self._card_response()
-        open_id, chat_id, user_name = checked
-        coro = self._resolve_update_prompt(prompt_id, answer, user_name, open_id=open_id, chat_id=chat_id)
-        if not self._submit_on_loop(loop, coro):
-            return self._card_response()
-        return self._card_response(self._build_resolved_update_prompt_card(answer=answer, user_name=user_name))
-
     def _pop_validated_prompt_state(
         self, *, states: dict[int, dict[str, str]], ident: Any, label: str, open_id: str, chat_id: str,
         unauthorized_fmt: str, operator_repr: str,
@@ -2370,26 +2300,6 @@ class FeishuAdapter(BasePlatformAdapter):
                         logger.debug("[Feishu] expired-approval notice failed", exc_info=True)
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Feishu button: %s", exc)
-
-    async def _resolve_update_prompt(
-        self, prompt_id: Any, answer: str, user_name: str, *, open_id: str = "", chat_id: str = "",
-    ) -> None:
-        """Persist an update prompt answer for the detached update process."""
-        state = self._pop_validated_prompt_state(
-            states=self._update_prompt_state, ident=prompt_id, label="Update prompt", open_id=open_id,
-            chat_id=chat_id, unauthorized_fmt="[Feishu] Unauthorized update prompt click by %s for prompt %s",
-            operator_repr=open_id,
-        )
-        if not state:
-            return
-        try:
-            self._write_update_prompt_response(answer)
-            logger.info(
-                "Feishu update prompt resolved for session %s (answer=%s, user=%s)",
-                state["session_key"], answer, user_name,
-            )
-        except Exception as exc:
-            logger.error("Failed to resolve Feishu update prompt: %s", exc)
 
     async def _handle_reaction_event(self, event_type: str, data: Any) -> None:
         """Fetch the reacted-to message; if it was sent by this bot, emit a synthetic text event."""
@@ -3890,7 +3800,7 @@ class FeishuAdapter(BasePlatformAdapter):
         # The lark SDK owns this thread and fires every event/card callback on it; those hop back
         # to the adapter loop via run_coroutine_threadsafe, which copies the CALLER's context — so
         # whatever scope the WS thread carries is what pre-handler work (inbound media caching,
-        # .update_response marker, reactions env, drive comments) runs under. A bare executor
+        # reactions env, drive comments) runs under. A bare executor
         # thread has an empty context = launch profile. connect() runs inside the profile scope
         # under multiplex (and the supervisor task inherits it), so snapshot it here.
         self._ws_future = loop.run_in_executor(
@@ -4492,7 +4402,6 @@ def register(ctx) -> None:
         install_hint="Run `noesia setup` to install Feishu support.", setup_fn=interactive_setup,
         apply_yaml_config_fn=_apply_yaml_config, cron_deliver_env_var="FEISHU_HOME_CHANNEL",
         standalone_sender_fn=_standalone_send, max_message_length=8000, emoji="🪽",
-        allow_update_command=True,
         platform_hint=PLATFORM_HINT,
         display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,

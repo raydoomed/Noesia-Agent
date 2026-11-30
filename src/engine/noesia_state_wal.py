@@ -486,7 +486,7 @@ def _apply_delete_for_wal_reset_bug(conn: sqlite3.Connection, *, db_label: str, 
 
 
 def _wal_reset_repair_hint() -> str:
-    """Repair hint matching what ``noesia update`` can actually do for this install type.
+    """Repair hint matching what update can actually do for this install type.
 
     See #75153.
     """

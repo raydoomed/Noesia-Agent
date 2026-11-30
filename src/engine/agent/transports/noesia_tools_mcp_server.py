@@ -14,7 +14,7 @@ if __name__ == "__main__":
     try:
         import noesia_bootstrap
     except ModuleNotFoundError:
-        pass  # a partial ``noesia update`` can leave the bootstrap unregistered
+        pass  # a partial update can leave the bootstrap unregistered
 
 import inspect
 import json

@@ -14,7 +14,8 @@ import PySide6.QtCore as QtCore
 import PySide6.QtGui as QtGui
 import PySide6.QtWidgets as QtWidgets
 
-RESIZE_MARGIN = 12
+from app.constants import RESIZE_MARGIN
+
 MIN_WIDTH = 180
 DEFAULT_WIDTH = 360
 MAX_WIDTH = 1600

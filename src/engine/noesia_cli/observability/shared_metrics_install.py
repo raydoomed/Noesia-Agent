@@ -28,9 +28,6 @@ _RAM_NOMINAL_FACTOR = 1.1
 _RAM_THRESHOLDS = (
     (8, "lt_8g"), (16, "8g_to_16g"), (32, "16g_to_32g"), (64, "32g_to_64g"), (128, "64g_to_128g"),
 )
-# A cached behind count this old no longer says anything about how current the install is.
-_BEHIND_MAX_AGE_S = 7 * _DAY_S
-_CHANNELS = {"stable": "stable", "main": "main", "canary": "main"}
 _MAIN_BRANCHES = frozenset({"main", "master"})
 # Provider ids that always name a server on the user's own machine or network.
 _LOCAL_PROVIDER_ALIASES = frozenset({"ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp", "lmstudio"})
@@ -75,14 +72,8 @@ def detect_client_install_method() -> str:
 
 
 def release_channel(config: dict[str, Any]) -> str:
-    """The channel this install follows: a package's baked channel, a source install's channel
-    record, else the checkout's branch (``main`` for main/master, ``dev`` for any other)."""
-    from noesia_cli.update_channel import _package_channel, _read_stamp, resolve_update_channel
-
-    root = _project_root()
-    resolved = resolve_update_channel(config, root)
-    if resolved != "main" or _package_channel(_read_stamp(root)):
-        return _CHANNELS.get(resolved, "unknown")
+    """The channel this install follows: the checkout's branch (``main`` for main/master,
+    ``dev`` for any other)."""
     branch = _version_info().branch
     if not branch:
         return "unknown"
@@ -100,28 +91,7 @@ def version_age_bucket(now: float | None = None) -> str:
 
 def behind_bucket(home: Path | None = None, now: float | None = None) -> str:
     """Commits/releases behind, from the update check's cached result for this exact revision."""
-    from noesia_cli.update_channel import install_id
-    from noesia_constants import get_noesia_home
-
-    root = _project_root()
-    cache_file = (home or get_noesia_home()) / "source-checks" / f"{install_id(root)}.json"
-    try:
-        cached = json.loads(cache_file.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return "unknown"
-    if not isinstance(cached, dict):
-        return "unknown"
-    status, identity, ts = cached.get("status"), cached.get("identity"), cached.get("ts")
-    behind = status.get("behind") if isinstance(status, dict) else None
-    head = identity.get("head") if isinstance(identity, dict) else None
-    commit = _version_info().commit
-    if (
-        isinstance(behind, bool) or not isinstance(behind, int) or behind < 0
-        or not isinstance(ts, (int, float)) or not 0 <= (now or time.time()) - ts < _BEHIND_MAX_AGE_S
-        or (head and commit and head != commit)
-    ):
-        return "unknown"
-    return contract.count_bucket(behind)
+    return "unknown"
 
 
 def ram_bucket() -> str:

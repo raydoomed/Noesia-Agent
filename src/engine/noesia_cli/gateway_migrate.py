@@ -16,7 +16,7 @@ compensates an already-destructive state instead of initiating one.
 
 The preflight reuses the gateway's own conflict logic (``GatewayRunner._adapter_credential_fingerprint``,
 ``platform_binds_port``, the adapters' ``serves_profile_prefix`` declaration) so its verdict matches
-what the multiplexer would do at startup. ``noesia update`` calls :func:`maybe_auto_migrate_after_update`.
+what the multiplexer would do at startup.
 """
 
 from __future__ import annotations
@@ -189,7 +189,7 @@ class MigrationPlan:
 
     def eligible_for_migration(self) -> bool:
         """>= 2 profiles, at least one secondary with its own gateway, multiplex off, no blockers.
-        This is the AUTO-migration (``noesia update``) bar; the explicit command also proceeds with
+        This is the AUTO-migration (update) bar; the explicit command also proceeds with
         zero standalone secondaries (see :func:`cmd_migrate`)."""
         return (
             len(self.profiles) >= 2 and bool(self.standalone_secondaries)
@@ -275,7 +275,7 @@ def _own_gateway_pid(home: Path, owner) -> Optional[int]:
     Ownership is what this command may stop, and the host multiplexer is not owned by the profiles
     it serves: it is one process, launched from one home. Deriving ownership from
     :func:`_live_gateway_pid` made every secondary on a CONVERGED host report the host gateway's
-    PID, so the plan called the host half-migrated and each `noesia update` SIGTERMed the only
+    PID, so the plan called the host half-migrated and each update SIGTERMed the only
     gateway it had. The host process counts only for the home it was actually launched from; every
     other profile it serves owns nothing.
     """
@@ -659,7 +659,7 @@ def build_migration_plan() -> MigrationPlan:
     from noesia_cli.gateway_migrate_guards import auto_migration_blockers
     # Notices, not blockers: the explicit command is the operator's decision; only the update hook
     # refuses to cross these boundaries on its own.
-    plan.notices.extend(f"Not migrated automatically by `noesia update`: {b}" for b in auto_migration_blockers(plan))
+    plan.notices.extend(f"Not migrated automatically: {b}" for b in auto_migration_blockers(plan))
     plan.notices.append(
         "Profiles created after the migration are served by the running multiplexer as soon as "
         "they exist (it rescans profiles/ on create/delete and every 30s)."
@@ -806,16 +806,6 @@ def _target_from_manifest(manifest: dict) -> tuple[Optional[tuple[str, bool]], O
 
 
 _NOTHING_RECORDED = "no gateway was recorded; nothing to restore"
-
-
-def format_update_warning(plan: MigrationPlan, auto_blockers: list[str]) -> list[str]:
-    return [
-        "⚠ Your profiles each run their own gateway. A single multiplexed gateway is the recommended",
-        "  setup, but this install cannot be migrated automatically yet:",
-        *[f"    • {b}" for b in (*plan.blockers, *auto_blockers)],
-        f"  After fixing the above, run:  {MIGRATE_COMMAND}",
-        "  (`noesia update` will migrate automatically once nothing blocks it.)",
-    ]
 
 
 # --------------------------------------------------------------------------- apply / rollback
@@ -1259,36 +1249,3 @@ def cmd_migrate(args) -> None:
             return
     print()
     sys.exit(0 if apply_migration(plan) else 1)
-
-
-def maybe_auto_migrate_after_update() -> None:
-    """``noesia update`` hook: with >= 2 profiles, per-profile gateways present and multiplex off,
-    migrate automatically when unblocked (deterministic, never prompts) or print the blocker block.
-    ``gateway.auto_multiplex_migration: false`` on the default profile opts out; a secondary behind a
-    service-domain / UNIX-user / NOESIA_HOME boundary blocks this path only (the explicit command decides)."""
-    from noesia_cli.gateway_migrate_guards import auto_migration_blockers, auto_migration_opted_out
-    if _host_supports_migration() is not None or auto_migration_opted_out(_default_home()):
-        return
-    plan = build_migration_plan()
-    if plan.already_multiplexed or len(plan.profiles) < 2:
-        return
-    # A stranded host (manifest on disk, units already removed, nobody serving) has no standalone
-    # secondaries left to find, so the "nothing to fold" exit skipped the one host that needs this
-    # most. A manifest makes the update hook a RESUME, and a resume is not gated on blockers.
-    resuming = plan.manifest is not None
-    if not plan.standalone_secondaries and not resuming:
-        return
-    from noesia_cli.gateway_migrate_guards import masked_default_unit
-    masked = None if resuming else masked_default_unit(plan.default_home)
-    if masked is not None:
-        print(f"\n  ℹ Per-profile gateways kept: the default gateway unit is masked ({masked}).\n"
-              f"    Unmask it and run {MIGRATE_COMMAND} to fold them into one gateway.")
-        return
-    print()
-    auto_blockers = auto_migration_blockers(plan)
-    if not resuming and (plan.blocked or auto_blockers):
-        _print(format_update_warning(plan, auto_blockers))
-        return
-    print("→ Migrating per-profile gateways onto one multiplexed default gateway...")
-    _print(format_plan(plan, dry_run=False))
-    apply_migration(plan)

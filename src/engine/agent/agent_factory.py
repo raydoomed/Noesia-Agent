@@ -120,7 +120,7 @@ class _RuntimeFallbackResolution(NamedTuple):
     used_fallback: bool
 
 def _env_model_seed() -> str:
-    """The launch-scoped model seed (``noesia --tui -m``, hosted provisioning); "" when unset."""
+    """The launch-scoped model seed (``noesia chat -m``, hosted provisioning); "" when unset."""
     return (os.environ.get("NOESIA_MODEL", "") or os.environ.get("NOESIA_INFERENCE_MODEL", "")).strip()
 
 
@@ -140,7 +140,8 @@ def _resolve_model() -> str:
 
 def _resolve_session_platform() -> str:
     """``NOESIA_DESKTOP=1`` without ``NOESIA_DESKTOP_TERMINAL`` → "desktop" (chat panel; the agent then
-    suggests TUI-only slash commands), else "tui" (embedded terminal pane or standalone ``noesia --tui``)."""
+    suggests TUI-only slash commands), else "tui" (the classic terminal REPL, or the desktop's embedded
+    terminal pane)."""
     desktop = is_truthy_value(os.environ.get("NOESIA_DESKTOP"))
     return "desktop" if desktop and not is_truthy_value(os.environ.get("NOESIA_DESKTOP_TERMINAL")) else "tui"
 

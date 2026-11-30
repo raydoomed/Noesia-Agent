@@ -17,8 +17,7 @@ _profile_fallback_warned: bool = False
 _UNSET = object()
 _NOESIA_HOME_OVERRIDE: ContextVar[str | object] = ContextVar("_NOESIA_HOME_OVERRIDE", default=_UNSET)
 
-# TUI busy-indicator styles (CLI /indicator, TUI gateway config, /help registry).
-# Keep in sync with INDICATOR_STYLES / DEFAULT_INDICATOR_STYLE in ui-tui/src/app/interfaces.ts.
+# Busy-indicator style words served by the gateway config API (no CLI command since the TUI was removed).
 INDICATOR_STYLES: tuple[str, ...] = ("ascii", "emoji", "kaomoji", "unicode")
 DEFAULT_INDICATOR_STYLE: str = "kaomoji"
 
@@ -227,11 +226,6 @@ def noesia_home_key(path: str | Path | None = None) -> str:
     key = os.path.normcase(str(resolved))
     _HOME_KEY_CACHE[raw] = key
     return key
-
-
-def reset_noesia_home_key_cache() -> None:
-    """Forget every remembered home key (for tests that move a home dir on disk)."""
-    _HOME_KEY_CACHE.clear()
 
 
 def get_process_noesia_home() -> Path:
@@ -621,7 +615,7 @@ def agent_browser_runnable(path: str | None) -> bool:
 
     A bare presence check (``shutil.which`` / ``Path.exists``) is not enough: agent-browser's npm
     ``postinstall`` re-points a *global* install symlink (e.g. ``/opt/homebrew/bin/agent-browser``) at our
-    local ``node_modules/agent-browser/bin/...`` binary, which then disappears on the next ``noesia update``
+    local ``node_modules/agent-browser/bin/...`` binary, which then disappears on the next update
     — leaving a **dangling symlink** that ``which`` still reports but exec fails on with exit 127 (issue
     #48521). Callers that trust such a path silently break every browser tool.
     """
@@ -857,7 +851,7 @@ _LEGACY_MANAGED_SYSTEM = "nixos"
 # detection instead of blocking config writes.
 _IGNORED_MANAGED_VALUES = frozenset({"brew", "homebrew"})
 # Explicit opt-out (``NOESIA_MANAGED=false``): without this a bool-shaped value became a package
-# manager literally named "false" and is_managed() blocked `noesia update` (#12864).
+# manager literally named "false" and is_managed() blocked update (#12864).
 _MANAGED_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 
 
@@ -1457,9 +1451,7 @@ def partial_update_hint(exc: BaseException) -> list[str]:
         "",
         "This looks like a partially-updated install: one module was refreshed "
         "and a related one was not.",
-        "Re-run the update to bring the whole tree to the same version:",
-        "    noesia update",
-        "If that also fails, reinstall: https://noesia.invalid",
+        "Reinstall Noesia so the whole tree comes from one version: https://noesia.invalid",
     ]
 
 

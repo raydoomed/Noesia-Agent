@@ -72,8 +72,7 @@ from .chunked_upload import (
     ChunkedUploader, UploadDailyLimitExceededError, UploadFileTooLargeError)
 from .keyboards import (
     ApprovalRequest, InlineKeyboard, InteractionEvent, build_approval_keyboard,
-    build_update_prompt_keyboard, parse_approval_button_data, parse_interaction_event,
-    parse_update_prompt_button_data)
+    parse_approval_button_data, parse_interaction_event)
 from gateway.platforms._shared import get_scoped_secret as _resolve_qq_secret
 
 
@@ -672,16 +671,9 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
             return bool(session_user) and operator == session_user
         return False
 
-    def _update_prompt_session_key(self, event: InteractionEvent, chat: str) -> str:
-        """Session key an update-prompt click is authorized against, built by the ONE key builder so
-        it carries the profile namespace (a hard-coded ``agent:main:`` prefix never matched a
-        multiplexed secondary bot's lane). No participant: ``c2c`` authorizes on chat == operator."""
-        return self._source_session_key(self.build_source(chat_id=chat, chat_type=event.scene))
-
     async def _default_interaction_dispatch(self, event: InteractionEvent) -> None:
         """Default interaction callback: ``approve:<session_key>:<decision>`` →
-        tools.approval.resolve_gateway_approval; ``update_prompt:<answer>`` →
-        ``~/.noesia/.update_response``; anything else is ignored at DEBUG."""
+        tools.approval.resolve_gateway_approval; anything else is ignored at DEBUG."""
         button_data = event.button_data
         if not button_data:
             return
@@ -708,32 +700,7 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
                 logger.error("[%s] resolve_gateway_approval failed for session %s: %s", self._log_tag, session_key, exc)
             return
 
-        update_answer = parse_update_prompt_button_data(button_data)
-        if update_answer is not None:
-            chat = event.group_openid or event.guild_id or event.user_openid
-            if not self._is_authorized_interaction_for_session(event, self._update_prompt_session_key(event, chat)):
-                logger.warning(
-                    "[%s] Rejected unauthorized update prompt click (operator=%s)", self._log_tag, event.operator_openid
-                )
-                return
-            self._write_update_response(update_answer, event.operator_openid)
-            return
-
         logger.debug("[%s] Unrecognised button_data %r from interaction %s", self._log_tag, button_data, event.id)
-
-    @staticmethod
-    def _write_update_response(answer: str, operator: str = "") -> None:
-        """Atomically (tmp + rename) write the update-prompt answer to
-        ``.update_response``, polled by the detached ``noesia update --gateway`` watcher."""
-        try:
-            from noesia_constants import get_noesia_home
-            response_path = get_noesia_home() / ".update_response"
-            tmp = response_path.with_suffix(".tmp")
-            tmp.write_text(answer, encoding="utf-8")
-            tmp.replace(response_path)
-            logger.info("QQ update prompt answered %r by %s", answer, operator or "(unknown)")
-        except Exception as exc:
-            logger.error("Failed to write update response: %s", exc)
 
     async def _handle_c2c_message(self, d, msg_id, content, author, timestamp) -> None:
         user_openid = str(author.get("user_openid", ""))
@@ -1471,8 +1438,8 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         keyboard = build_approval_keyboard(req.session_key, allow_permanent=getattr(req, "allow_permanent", True))
         return await self.send_with_keyboard(chat_id, build_approval_text(req), keyboard, reply_to=reply_to)
 
-    # Cross-adapter gateway contract: gateway/run.py detects send_exec_approval /
-    # send_update_prompt on the adapter class for button-based approval/update UX.
+    # Cross-adapter gateway contract: gateway/run.py detects send_exec_approval
+    # on the adapter class for button-based approval UX.
 
     _APPROVAL_TIMEOUT_SECONDS = 300  # matches gateway's default gateway_timeout
 
@@ -1490,18 +1457,6 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         # QQ requires a msg_id for passive replies; the last inbound id is the natural one.
         return await self.send_approval_request(
             prompt.chat_id, req, reply_to=self._last_msg_id.get(prompt.chat_id))
-
-    async def send_update_prompt(
-        self, chat_id: str, prompt: str, default: str = "", session_key: str = "",
-        metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Yes/No update-confirmation prompt; button clicks (``update_prompt:y|n``)
-        are written to ``~/.noesia/.update_response`` by the interaction callback."""
-        del session_key, metadata  # present for contract parity only.
-        default_hint = f" (default: {default})" if default else ""
-        content = f"☤ **Update Needs Your Input**\n\n{prompt}{default_hint}"
-        return await self.send_with_keyboard(
-            chat_id, content, build_update_prompt_keyboard(), reply_to=self._last_msg_id.get(chat_id)
-        )
 
     def _build_text_body(self, content: str, reply_to: Optional[str] = None) -> dict[str, Any]:
         msg_seq = self._next_msg_seq(reply_to or "default")

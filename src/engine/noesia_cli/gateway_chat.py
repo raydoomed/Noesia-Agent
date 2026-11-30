@@ -23,21 +23,21 @@ _POLICY = ("model", "provider", "reasoning", "toolsets", "max_turns", "base_url"
            "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks", "pass_session_id")
 # Where each refused option lives now; the refusal names it so the user is not left guessing.
 _RELOCATED = {
-    "image": "`noesia --tui` or the Desktop app to attach the image",
-    "worktree": "`noesia --tui -w`",
-    "w": "`noesia --tui -w`",
+    "image": "`noesia chat --image` (without --safe-mode/--ignore-user-config), or the Desktop app",
+    "worktree": "`noesia chat -w` (without --safe-mode/--ignore-user-config)",
+    "w": "`noesia chat -w` (without --safe-mode/--ignore-user-config)",
     "no_restore_cwd": "`--in <dir>` (the gateway keeps the session's frozen cwd)",
     "run_budget": "`agent.run_budget_seconds` in config.yaml",
-    "verbose": "`noesia logs --follow`, or `noesia chat --tui -v`",
+    "verbose": "`noesia logs --follow`, or `noesia chat -v`",
     "compact": "`display.compact: true` in config.yaml",
     "create-if-missing without -c <name>": "`-c <name> --create-if-missing`",
 }
 _SAFE_MODE_EXAMPLE = 'noesia chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"'
 
 
-# The documented environment equivalents of creation flags (the set Ink's localCreationOptions
-# maps). The auto-started owner no longer inherits them (R14 scrub), so they only take effect
-# by riding THIS session's session.create; a resume keeps the frozen route.
+# The documented environment equivalents of creation flags (what the interactive client's
+# creation options map to). The auto-started owner no longer inherits them (R14 scrub), so they
+# only take effect by riding THIS session's session.create; a resume keeps the frozen route.
 _ENV_LAUNCH_FLAGS = (("yolo", "NOESIA_YOLO_MODE"), ("ignore_rules", "NOESIA_IGNORE_RULES"),
                      ("safe_mode", "NOESIA_SAFE_MODE"), ("ignore_user_config", "NOESIA_IGNORE_USER_CONFIG"),
                      ("accept_hooks", "NOESIA_ACCEPT_HOOKS"))

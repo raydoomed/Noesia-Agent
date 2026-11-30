@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -140,17 +141,24 @@ def stage_image(source: str | Path) -> Path:
 
 
 def commit_staged() -> str:
-    """把待提交的那张扶正：替换 `avatar.*`、写 `image`、作废旧编号。"""
+    """把待提交的那张扶正：原子替换 `avatar.*`、写 `image`、作废旧编号。
+
+    替换必须是原子的：先删旧图再改名的话，改名那一步失败（磁盘满、权限、U 盘拔出）用户就
+    既没有新图也没有旧图。`os.replace` 失败时旧图原样保留，只把原因报出来。
+    """
     folder = runtime_resolver().resolve(IMAGE_DIR)
     staged = next(iter(folder.glob(f"avatar{_STAGING}*")), None)
     if staged is None:
         raise ValueError("没有待提交的形象图")
+    target = folder / f"avatar{staged.suffix}"
+    try:
+        os.replace(staged, target)
+    except OSError as exc:
+        raise RuntimeError(f"换形象图失败，原来那张还在：{exc}") from exc
     for old in folder.glob("avatar.*"):
-        if old.name.startswith(f"avatar{_STAGING}"):
+        if old == target or old.name.startswith(f"avatar{_STAGING}"):
             continue
         old.unlink(missing_ok=True)
-    target = folder / f"avatar{staged.suffix}"
-    staged.rename(target)
     relative = str(target.relative_to(runtime_resolver().root)).replace("\\", "/")
     save_image(relative)
     return relative

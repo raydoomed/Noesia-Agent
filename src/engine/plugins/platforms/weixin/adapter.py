@@ -1425,7 +1425,7 @@ def register(ctx) -> None:
         cron_deliver_env_var="WEIXIN_HOME_CHANNEL",
         # Out-of-process send_message/cron; the adapter's own send() chunks (MAX_MESSAGE_LENGTH), so
         # max_message_length stays 0: send_message hands the full text + all media to one native send.
-        standalone_sender_fn=_standalone_send, max_message_length=0, emoji="💬", allow_update_command=True,
+        standalone_sender_fn=_standalone_send, max_message_length=0, emoji="💬",
         platform_hint=_PLATFORM_HINT,
         display_tier="low",
         env_overrides=gateway_env.ENV_OVERRIDES,

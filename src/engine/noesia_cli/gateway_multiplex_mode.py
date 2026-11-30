@@ -50,7 +50,7 @@ RETIRED_OPT_OUT_REASON = (
     "serves every profile. A per-profile gateway is `gateway.standalone: true` in that profile's "
     "config (temporary shim) or `--force`.")
 
-#: One-time marker the gateway leaves after rewriting a retired ``false``; ``noesia update``'s summary
+#: One-time marker the gateway leaves after rewriting a retired ``false``; update's summary
 #: prints the notice from it and clears it, so the flip is never silent on either surface.
 REWRITTEN_MARKER_NAME = ".multiplex_opt_out_rewritten"
 
@@ -227,19 +227,6 @@ def retired_opt_out_notice_lines() -> list[str]:
                  "(temporary shim) or `--force`."])
 
 
-def consume_rewritten_notice(default_home: Optional[Path] = None) -> list[str]:
-    """``noesia update``'s summary: print the rewrite notice ONCE more, then clear the marker."""
-    default_home = Path(default_home) if default_home is not None else _default_profile_home()
-    marker = default_home / REWRITTEN_MARKER_NAME
-    if not marker.exists():
-        return []
-    try:
-        marker.unlink()
-    except OSError:
-        return []
-    return retired_opt_out_notice_lines()
-
-
 def _box(body: list[str]) -> list[str]:
     width = max(len(line) for line in body) + 2
     return ["┌" + "─" * width + "┐",
@@ -342,7 +329,7 @@ def standalone_warning_lines(decision: MultiplexDecision, unserved: Optional[lis
 
     Empty for anything but a guard refusal on a host with other profiles to serve: a single-profile
     install has nothing unserved, so there is nothing to shout about. The same box appears at
-    gateway start, in the ``noesia update`` summary and (as text) in the dashboard banner.
+    gateway start, in the update summary and (as text) in the dashboard banner.
     """
     if decision.source != "guard" or decision.reason == SINGLE_PROFILE_REASON:
         return []
@@ -385,7 +372,7 @@ def recorded_standalone_reason(state_path: Path | None = None) -> str | None:
 
 def recorded_standalone_warning_lines() -> list[str]:
     """Same box, rebuilt from the live gateway's ``gateway_state.json`` for processes that did not
-    make the decision (``noesia update``'s summary, ``noesia gateway status``)."""
+    make the decision (update's summary, ``noesia gateway status``)."""
     reason = recorded_standalone_reason()
     if not reason:
         return []

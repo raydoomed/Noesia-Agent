@@ -348,8 +348,8 @@ def set_engine_config(core_path: Path, home: Path, values: dict[str, Any]) -> bo
     """用户明确改过的键（如工作目录）：写进 `config.yaml`，再照旧重排成带注释的全量文件。
 
     `values` 用带点的路径，例如 `{"terminal.cwd": "D:/工作区"}`。
-    为什么不用 `sync_engine_config(overrides=...)`：那里的 overrides 只在「用户没改过」时生效，
-    而这里要的正是「用户改过」——直接把值落到磁盘，快照仍是引擎默认值，两者不等 → 下次启动也保住。
+    `overrides` 交给 `sync_engine_config(overrides=...)`：由 `_apply_overrides` 每次启动按当前值强制写回，
+    `terminal.cwd` 走这条；不跟磁盘协商，搬了安装目录也不会留在老路径。
     """
     import yaml
 

@@ -1960,7 +1960,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             arg, current, usage=_t("timestamps.usage"), status_line="",
             config_key="display.timestamps", label=_t("timestamps.label"), failed="timestamps")
 
-    # ---- model-behaviour settings: /reasoning, /busy, /indicator, /fast -------------------
+    # ---- model-behaviour settings: /reasoning, /busy, /fast -------------------
     def _handle_reasoning_command(self, cmd: str):
         """Handle /reasoning [<level> [--global]|show|hide|full|clamp] — effort level (session
         scope unless --global) and thinking display toggles (always saved)."""
@@ -2025,20 +2025,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         self.busy_input_mode = arg
         _persist_display_choice("display.busy_input_mode", arg, _t("busy.label"), _t(f"busy.long_{arg}"))
 
-    def _handle_indicator_command(self, cmd: str):
-        """Handle /indicator [status|kaomoji|emoji|unicode|ascii] — pick the TUI busy-indicator style.
-        Persists to ``display.tui_status_indicator`` (the key the TUI reads) for its next render."""
-        from noesia_constants import DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES
-        current = (self.config.get("display") or {}).get("tui_status_indicator", DEFAULT_INDICATOR_STYLE)
-        arg = _command_arg(cmd, lower=True)
-        usage = _dim_line(_t("indicator.usage", styles="|".join(INDICATOR_STYLES)))
-        if not arg or arg == "status":
-            return _cp(_accent_line(_t("indicator.status", style=current)), usage)
-        if arg not in INDICATOR_STYLES:
-            return _cp(_dim_line(_t("indicator.unknown_style", arg=arg)), usage)
-        self.config.setdefault("display", {})["tui_status_indicator"] = arg
-        _persist_display_choice("display.tui_status_indicator", arg, _t("indicator.label"), _t("indicator.note"))
-
     def _handle_fast_command(self, cmd: str):
         """Handle /fast — toggle fast mode (OpenAI Priority Processing / Anthropic Fast Mode).
         Session-scoped by default; ``--global`` persists agent.service_tier to config.yaml
@@ -2077,28 +2063,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
         # Typing /debug is the upload consent (yes=True); input() would hang in prompt_toolkit anyway.
         run_debug_share(SimpleNamespace(
             lines=200, expire=7, local=local, noesia="noesia" in words and not local, yes=True))
-
-    def _handle_update_command(self) -> bool:
-        """Handle /update — exit the session and relaunch as ``noesia update``. Returns True when
-        confirmed (the caller exits the app; the relaunch runs on the main thread after
-        prompt_toolkit restores terminal modes), False when cancelled."""
-        from noesia_cli.config import is_managed, format_managed_message
-        if is_managed():
-            print(f"  ✗ {format_managed_message(_t('update.managed_action'))}")
-            return False
-        # prompt_toolkit-native modal: renders above the composer, no raw input() races.
-        choices = [("once", _t("update.choice_update"), _t("update.choice_update_desc")),
-                   ("cancel", _t("update.choice_cancel"), _t("update.choice_cancel_desc"))]
-        raw = self._prompt_text_input_modal(
-            title=_t("update.title"), detail=_t("update.detail"), choices=choices)
-        if raw is None or self._normalize_slash_confirm_choice(raw, choices) != "once":
-            print(f"  {_t('update.cancelled')}")
-            return False
-        _say_block(f"  {_t('update.launching')}")
-        # run() execs this on the main thread after prompt_toolkit restores terminal modes;
-        # relaunching from this daemon thread would skip cleanup (POSIX) / only end the thread (Windows).
-        self._pending_relaunch = ["update"]
-        return True
 
     def _handle_voice_command(self, command: str):
         """Handle /voice [on|off|tts|status] command."""

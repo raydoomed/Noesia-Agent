@@ -505,7 +505,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                 from gateway.session_setting_commands import commit_reasoning_command
                 await commit_reasoning_command(authority, actor, ref,
                                                *GatewayConfigLoadersMixin._parse_reasoning_command_args(arg))
-            handler = runner._command_handler_table((canonical,))[canonical]
+            handler = runner._command_handler_table((canonical,)).get(canonical)
+            if handler is None:
+                raise RuntimeStoreError('unsupported_command', detail=REFUSAL_HINTS.get(canonical))
             output = await handler(event)
     if canonical in _APPROVAL_COMMANDS:
         # Settle the answered prompt for every viewer now (`approval.settled`), as approval.respond does.

@@ -65,10 +65,9 @@ class ConversationState:
 @dataclass
 class PersistentState:
     """State with its own lifecycle — NOT cleared wholesale by turn or boundary resets
-    (approvals/update prompts ARE cleared, individually, by the boundary security funnel)."""
+    (approvals ARE cleared, individually, by the boundary security funnel)."""
 
     approvals: Optional[dict[str, Any]] = None  # {"command": ..., "pattern_key": ...}
-    update_prompt_pending: bool = False  # /update prompt awaiting a reply
     native_image_paths: list[str] = field(default_factory=list)  # consumed one-shot
     # Legacy runner-level pending text (flushed on shutdown); not the adapter-level one.
     pending_command_text: Optional[str] = None
@@ -237,7 +236,6 @@ LEGACY_FIELD_SPECS: dict[str, _FieldSpec] = {
     "_session_ephemeral_pin": _spec("conversation", "ephemeral_pin", None),
     "_session_vc_last": _spec("conversation", "vc_last", None),
     "_pending_approvals": _spec("persistent", "approvals", None),
-    "_update_prompt_pending": _spec("persistent", "update_prompt_pending", bool),
     "_pending_native_image_paths_by_session": _spec("persistent", "native_image_paths", list),
     "_pending_messages": _spec("persistent", "pending_command_text", None),
     "_session_run_generation": _spec("persistent", "run_generation", int),

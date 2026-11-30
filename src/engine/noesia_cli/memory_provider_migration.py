@@ -4,12 +4,12 @@ A bundled ``plugins/memory/<name>`` that becomes a standalone catalog plugin kee
 name, the settings it already read, its data directory and tool names, so the migration is only
 "the code now lives under ``NOESIA_HOME/plugins/<name>``". Two hooks call :func:`migrate_home`:
 
-* ``noesia update`` — for every profile home that shares the venv (primary; runs where the venv was
+* update — for every profile home that shares the venv (primary; runs where the venv was
   just rebuilt anyway).
 * agent init — when the configured provider cannot be found at all, once per process (Desktop
-  users update through the app and never run ``noesia update`` by hand). After a failed attempt,
+  users update through the app and never run update by hand). After a failed attempt,
   starts skip it for :data:`STARTUP_RETRY_SECONDS`, doubling with each further failure up to
-  :data:`STARTUP_RETRY_MAX_SECONDS` (``noesia update`` always retries): every ``noesia chat``, cron
+  :data:`STARTUP_RETRY_MAX_SECONDS` (update always retries): every ``noesia chat``, cron
   run and Desktop restart otherwise paid the network round trip again and showed the same failure.
 
 Both install the catalog entry at its reviewed pin through the normal plugin install path (kill
@@ -187,7 +187,7 @@ def _interactive() -> bool:
 
 
 def _unattended_consent() -> bool:
-    """Without a terminal (Desktop, gateway, ``noesia update`` from a script) nobody can answer the
+    """Without a terminal (Desktop, gateway, update from a script) nobody can answer the
     dependency prompt, so every provider that declares Python deps would fail to migrate. The
     configured ``memory.provider`` plus ``security.allow_lazy_installs`` (read for the active home,
     i.e. the one being migrated) is the same consent that let the bundled provider install its deps
@@ -227,7 +227,7 @@ def _home_label(home: Path) -> str:
 
 
 def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
-    """``noesia update`` hook: every profile home sharing this venv. Returns installed plugin names.
+    """update hook: every profile home sharing this venv. Returns installed plugin names.
 
     Each line names the profile it is about. Homes missing the same provider share one environment,
     so they share one set of dependency answers (#125794): the first install asks, the rest reuse

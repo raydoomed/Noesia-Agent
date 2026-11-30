@@ -611,14 +611,22 @@ def _sanitize_branch(name: str) -> str:
     return value
 
 
+def tracking_refspec(remote: str, branch: str) -> str:
+    """Refspec that always writes ``<remote>/<branch>``, whatever ``remote.<remote>.fetch`` says.
+
+    Narrow clones (tag-pinned ``--single-branch``, #125112) map only the tag, so a by-name fetch
+    writes FETCH_HEAD and never the tracking ref the updater resolves. The ``+`` is load-bearing:
+    on a depth-1 clone the new tip is not a descendant of the old one.
+    """
+    return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+
+
 def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """Fetch ``<remote>/<branch>`` by explicit refspec; True when the remote has the branch.
 
     A tag-pinned narrow clone maps only the tag in ``remote.<remote>.fetch``, so a by-name
     fetch writes FETCH_HEAD without creating the tracking ref (#125686).
     """
-    from noesia_cli.update_cmd_check import tracking_refspec
-
     return _git(root, ["fetch", remote, tracking_refspec(remote, branch)])[0] == 0
 
 

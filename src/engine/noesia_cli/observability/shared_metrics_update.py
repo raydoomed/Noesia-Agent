@@ -1,16 +1,14 @@
-"""Shared-metrics facts for ``noesia update`` runs and Desktop self-updates.
+"""Shared-metrics facts for update receipts and Desktop self-updates.
 
-``noesia.update.run`` / ``noesia.update.stage`` are DERIVED from the final update receipt in the
-process that finalizes it (``update_receipt.finalize_update_receipt``): the receipt already carries
-the outcome, the stage marks with timestamps, the admission refusal and the fleet matrix, so no
-stage is instrumented for metrics. A pre-pull interpreter must never import pulled code, so when
-it is the finalizer it parks the receipt under the store dir (stdlib-only code in update_receipt)
-and :func:`report_pending_updates` records it on the next Noesia start.
+``noesia.update.run`` / ``noesia.update.stage`` are DERIVED from the final update receipt: the
+receipt already carries the outcome, the stage marks with timestamps, the admission refusal and
+the fleet matrix, so no stage is instrumented for metrics. A pre-pull interpreter must never
+import pulled code, so the finalizer parks the receipt under the store dir (stdlib-only code) and
+:func:`report_pending_updates` records it on the next Noesia start.
 
-Desktop's packaged updaters (electron-updater, App Installer, Store) never run ``noesia update``;
-Desktop reports their outcome through the ``shared_metrics.update_run`` RPC instead. Desktop's
-source-checkout hand-off DOES run ``noesia update``; that receipt is tagged ``initiator=desktop``
-and counted here, never by the RPC, so no run is counted twice.
+Desktop's packaged updaters (electron-updater, App Installer, Store) report their outcome through
+the ``shared_metrics.update_run`` RPC instead of a receipt. A receipt tagged ``initiator=desktop``
+is counted here, never by the RPC, so no run is counted twice.
 
 Run and stage rows agree on where a FAILED run stopped: a run whose ``failed_stage`` names a stage it
 never marked (it exited inside it, before the stage's END mark) also gets one failed stage row for it.
@@ -48,8 +46,8 @@ _DESKTOP_APPLY_MODES = {
     "windows-handoff": "git", "posix-handoff": "git",
 }
 # ---- iuf c1 ----
-# ``finalize_pending_update_receipt`` stores ``f"{type(exc).__name__}: {exc}"`` as the stop reason of
-# a run that ended on an exception (main.cmd_update, update_completion._finish). Only the leading
+# The finalizer stores ``f"{type(exc).__name__}: {exc}"`` as the stop reason of a run that ended on
+# an exception. Only the leading
 # type name is read, never the message; other stop reasons ("sys.exit(1)", "completion exited 1",
 # "Windows gateway recovery failed: ...") do not start with a bare CamelCase name and a colon
 # (the fixed prefixes Noesia writes are matched by _STOP_REASON_PREFIX_CLASSES).
@@ -70,7 +68,7 @@ _EXCEPTION_TYPE_CLASSES = (
     (_OS_ERROR_TYPES, "os_error"), (_SUBPROCESS_ERROR_TYPES, "subprocess_failed"),
 )
 # Fixed stop-reason prefixes Noesia itself writes (only the prefix is read, never what follows):
-# _update_takeover's preparation failure and update_completion's Windows gateway resume failure.
+# historical dependency-preparation failure and Windows gateway resume failure.
 _STOP_REASON_PREFIX_CLASSES = (
     ("historical takeover preparation failed", "deps_failed"), ("Windows gateway recovery failed", "restart_failed"),
 )
@@ -103,7 +101,7 @@ def _named_stop(receipt: dict[str, Any], stages: list[dict[str, Any]]) -> str | 
     from .shared_metrics_contract import UPDATE_STOP_CLASSES
 
     if receipt.get("outcome") == "partial" and receipt.get("user_action"):
-        # Committed; only the user's stashed changes are owed (record_user_action, exit 1). Since C3
+        # Committed; only the user's stashed changes are owed (exit 1). Since C3
         # this is the only ``partial`` a receipt gets; older releases' verification wrote it too.
         return "local_changes_parked"
     stop_class = receipt.get("stop_class")
@@ -115,10 +113,10 @@ def _named_stop(receipt: dict[str, Any], stages: list[dict[str, Any]]) -> str | 
 def update_failure_class(receipt: dict[str, Any], stages: list[dict[str, Any]], outcome: str) -> str:
     """Why a failed/refused/partial run stopped, from fields the FINAL receipt already carries.
 
-    A pre-apply exit names itself (``stop_class``, recorded on the line before the exit by
-    update_receipt.record_stop_reason); only a run with no apply mark reads it, so a reason can
-    never outlive the exit that recorded it. Parked copies (update_receipt._metric_receipt) carry
-    every field read here except the free text; copies parked by older releases have no ``schema``.
+    A pre-apply exit names itself (``stop_class``, recorded on the line before the exit); only a
+    run with no apply mark reads it, so a reason can never outlive the exit that recorded it.
+    Parked copies carry every field read here except the free text; copies parked by older
+    releases have no ``schema``.
     """
     if outcome not in {"failed", "refused"}:
         return "none"
@@ -137,7 +135,7 @@ def update_failure_class(receipt: dict[str, Any], stages: list[dict[str, Any]], 
         return named
     if outcome == "refused":
         # Exit 2 at the command boundary is the updater's refusal convention; on main the only
-        # open-receipt exit 2 is another updater holding the lock (update_finish).
+        # open-receipt exit 2 is another updater holding the lock.
         return "lock_held" if exit_code == 2 else "other"
     failed_marks = {s["name"] for s in stages if s.get("outcome") == "failed"}
     if "build" in failed_marks:
@@ -164,11 +162,11 @@ def update_failure_class(receipt: dict[str, Any], stages: list[dict[str, Any]], 
             return "build_failed"
         return "other"
     if "schema" not in receipt:
-        # A parked copy (update_receipt._metric_receipt): parked only when the checkout already
+        # A parked copy (no ``schema``): parked only when the checkout already
         # moved under the pre-pull interpreter, and it carries no stop reason or exit code.
         return "other"
-    # update_cmd._handle_update_called_process_error is the one finalize("failed") with neither a
-    # stop reason nor an exit code: a git/installer subprocess failed before the checkout moved.
+    # The one finalize("failed") path that recorded neither a stop reason nor an exit code was a
+    # git/installer subprocess failing before the checkout moved.
     if not reason and exit_code is None:
         return "git_failed"
     return "aborted_before_apply"
@@ -204,7 +202,7 @@ def _receipt_stages(receipt: dict[str, Any]) -> list[dict[str, Any]]:
     # The fleet matrix is only passed to finalize by the post-restart verification.
     if isinstance(fleet, list) and fleet and not any(s["name"] == "verify" for s in stages):
         # ---- iuf c1 ----
-        # ``partial`` is written only by update_cmd_fleet._verify_fleet_after_update, which also
+        # ``partial`` comes only from the post-restart fleet verification, which also
         # writes it for a failed build or restart; with no failed stage mark, verification itself
         # failed even when every fleet row reads current (zero rows expected, an unaccounted
         # runtime, a dashboard that did not come back, a Windows resume failure).
@@ -249,8 +247,8 @@ def _apply_mode(receipt: dict[str, Any], stages: list[dict[str, Any]]) -> str:
 
 def _committed_with_work_owed(receipt: dict[str, Any]) -> bool:
     """The code moved (an apply mark that did not fail), and the run closed owing work, not failed:
-    interrupted after the commit point (finalize_interrupted_update_receipt) or the user's parked
-    changes (record_user_action -> ``partial``). Follow-ups alone already finalize ``success`` (C3)."""
+    interrupted after the commit point, or the user's parked changes (``partial``). Follow-ups
+    alone already finalize ``success`` (C3)."""
     applied = any(isinstance(mark, dict) and mark.get("name") == "apply" and mark.get("outcome") != "failed"
                   for mark in receipt.get("stages") or ())
     owed = receipt.get("outcome") == "interrupted" or (
@@ -278,7 +276,7 @@ def update_receipt_fields(receipt: dict[str, Any]) -> tuple[dict[str, str], list
         "apply_mode": _apply_mode(receipt, stages),
         "duration_bucket": update_duration_bucket(_elapsed_ms(receipt.get("started_at"), receipt.get("finished_at"))),
         "failed_stage": (
-            # The parked autostash is the apply's last step (update_cmd._pull_updates restores it).
+            # The parked autostash is the apply's last step (the pull restores it last).
             "apply" if failure_class == "local_changes_parked"
             else _failed_stage(stages) if outcome in {"failed", "refused", "partial"} else "none"),
         "from_version_age_bucket": version_age_bucket(age_ms),

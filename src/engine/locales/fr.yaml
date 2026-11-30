@@ -577,36 +577,6 @@ gateway:
     nothing: "Rien à annuler."
     removed: "↩️ {turns} tour(s) annulé(s) ({count} message(s)).\nSauvegardé dans : « {preview} »\nCopiez/modifiez le texte ci-dessus et envoyez-le pour relancer à partir d'ici."
     invalid_count: "Nombre invalide « {arg} » — utilisez /undo ou /undo N."
-  update:
-    platform_not_messaging: "✗ /update n'est disponible que depuis les plateformes de messagerie. Exécutez `noesia update` depuis le terminal."
-    not_git_repo: "✗ Pas un dépôt git — impossible de mettre à jour."
-    noesia_cmd_not_found: "✗ Impossible de localiser la commande `noesia`. Noesia est en cours d'exécution, mais la commande de mise à jour n'a pas pu trouver l'exécutable dans le PATH ni via l'interpréteur Python actuel. Essayez d'exécuter `noesia update` manuellement dans votre terminal."
-    start_failed: "✗ Échec du démarrage de la mise à jour : {error}"
-    starting: "☤ Démarrage de la mise à jour Noesia… Je diffuserai la progression ici."
-    reply_failed: "✗ Échec de l'envoi de la réponse au processus de mise à jour : {error}"
-    reply_sent: "✓ `{label}` envoyé au processus de mise à jour."
-    failed_notice: "❌ La mise à jour d'Noesia a échoué ; la version précédente tourne toujours. Lancez `noesia update` sur l'hôte pour voir l'erreur complète, ou réessayez /update plus tard."
-    prompt_default: " (par défaut : {default})"
-    prompt: |-
-      ☤ **La mise à jour a besoin de votre réponse :**
-
-      {prompt}{default_hint}
-
-      Répondez `{prefix}approve` (oui) ou `{prefix}deny` (non), ou saisissez directement votre réponse.
-    finished: "✅ Mise à jour d'Noesia terminée."
-    timed_out: "❌ La mise à jour d'Noesia a expiré après 30 minutes."
-    finished_success: "✅ Mise à jour d'Noesia terminée avec succès."
-    last_lines: |-
-      {msg}
-
-      Dernières lignes :
-      ```
-      {tail}
-      ```
-    managed_action: "mettre à jour Noesia Agent"
-    not_applicable: |-
-      ✗ `noesia update` ne s'applique pas à cette installation ({method}).
-      Mettez à jour avec : {command}
   usage:
     rate_limits: "⏱️ **Limites de débit :** {state}"
     header_session: "📊 **Utilisation des jetons de session**"
@@ -1586,18 +1556,6 @@ platform:
       resolved_deny: "Refusé"
       resolved_fallback: "Résolu"
       resolved_by_user: "{icon} **{label}** par {user}"
-    update_prompt:
-      title: "☤ La mise à jour attend votre réponse"
-      default_hint: |2-
-
-
-        Par défaut : `{default}`
-      answer_yes: "✓ Oui"
-      answer_no: "✗ Non"
-      word_yes: "Oui"
-      word_no: "Non"
-      answered_title: "{icon} Réponse à la question de mise à jour : {answer}"
-      answered_by: "Réponse de **{user}**"
     media:
       gif_downgraded: "[GIF converti en fichier]"
       gif_downgraded_caption: |-
@@ -1723,8 +1681,6 @@ slash:
     description: "Reprendre une session précédemment nommée"
   sethome:
     description: "Définir cette conversation comme canal principal"
-  update:
-    description: "Mettre à jour Noesia Agent vers la dernière version"
   category:
     session: "Session"
     configuration: "Configuration"
@@ -1859,8 +1815,6 @@ slash:
     description: "Mode rapide — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold)"
   skin:
     description: "Afficher ou changer le skin/thème d'affichage"
-  indicator:
-    description: "Choisir le style de l'indicateur d'activité du TUI"
   voice:
     description: "Basculer le mode vocal"
   wake:
@@ -2945,12 +2899,6 @@ cli:
       valid_display: "Affichage :   show, hide"
       valid_scope: "Portée :      session par défaut, --global pour conserver"
       effort_set: "✓ Effort de raisonnement défini sur '{effort}' {scope}"
-    indicator:
-      usage: "Usage : /indicator [{styles}]"
-      status: "Style de l'indicateur d'activité : {style}"
-      unknown_style: "(._.) Style d'indicateur inconnu : {arg}"
-      label: "Style de l'indicateur d'activité"
-      note: "La TUI appliquera le nouveau style à son prochain rendu."
     fast:
       not_supported: "(._.) /fast n'est disponible que pour les modèles prenant en charge le mode rapide (OpenAI Priority Processing ou Anthropic Fast Mode)."
       feature_generic: "Mode rapide"
@@ -3400,16 +3348,6 @@ cli:
     timestamps:
       usage: "/timestamps [on|off|status]"
       label: "Horodatage des messages"
-    update:
-      managed_action: "mettre à jour Noesia Agent"
-      choice_update: "Mettre à jour maintenant"
-      choice_update_desc: "quitter la session actuelle et mettre à jour Noesia Agent"
-      choice_cancel: "Annuler"
-      choice_cancel_desc: "conserver la session actuelle"
-      title: "☤  Mettre à jour Noesia Agent"
-      detail: "Cela quittera la session actuelle et exécutera `noesia update`."
-      cancelled: "🟡 /update annulé."
-      launching: "☤ Lancement de la mise à jour..."
     voice:
       unknown_subcommand: "Sous-commande voice inconnue : {subcommand}"
       usage: "Usage : /voice [on|off|tts|status]"
@@ -3924,7 +3862,7 @@ tips:
   t076: "noesia backup crée une sauvegarde zip de tout votre répertoire personnel Noesia."
   t077: "noesia profile create coder crée un profil isolé qui devient sa propre commande."
   t078: "noesia profile create work --clone copie votre configuration et vos clés actuelles dans un nouveau profil."
-  t079: "noesia update synchronise automatiquement les nouvelles skills intégrées vers TOUS les profils."
+  t079: "`noesia --version` affiche la version installée et l'empreinte de build — joignez-la à vos rapports de bug."
   t080: "noesia gateway install installe Noesia comme service système (systemd/launchd)."
   t081: "noesia memory setup permet de configurer un fournisseur de mémoire externe (Honcho, Mem0, etc.)."
   t082: "noesia webhook subscribe crée des routes webhook événementielles avec validation HMAC."
@@ -4038,9 +3976,9 @@ tips:
   t192: "Un instantané pré-rollback est enregistré automatiquement pour pouvoir annuler l'annulation."
   t193: "/rollback annule aussi le tour de conversation, si bien que l'agent ne se souvient pas des changements annulés."
   t194: "Les points de contrôle utilisent des dépôts fantômes dans ~/.noesia/checkpoints/ — le .git de votre projet n'est jamais touché."
-  t195: "batch_runner.py traite des centaines de prompts en parallèle pour générer des données d'entraînement."
+  t195: "Les trajectoires sont écrites en JSONL ShareGPT : trajectory_samples.jsonl pour les exécutions terminées, failed_trajectories.jsonl sinon."
   t196: "noesia chat -Q active le mode silencieux pour un usage programmatique — masque la bannière et le spinner."
-  t197: "L'enregistrement des trajectoires (--save-trajectories) capture les traces complètes d'utilisation des outils pour l'entraînement de modèles."
+  t197: "AIAgent(save_trajectories=True) active la capture de trajectoires lorsque vous intégrez Noesia dans votre propre code Python."
   t198: "Trois types de plugins : généraux (outils/hooks), fournisseurs de mémoire et moteurs de contexte."
   t199: "noesia plugins install owner/repo installe des plugins directement depuis GitHub."
   t200: "Fournisseurs de mémoire externes : Honcho, Hindsight, Mem0, OpenViking et d'autres via noesia plugins install."
@@ -4051,7 +3989,7 @@ tips:
   t205: "Les commandes slash acceptent la correspondance par préfixe : /h renvoie à /help, /mod à /model."
   t206: "Glisser un chemin de fichier dans le terminal joint automatiquement les images ou l'envoie comme contexte."
   t207: ".worktreeinclude à la racine de votre dépôt liste les fichiers ignorés par git à copier dans les worktrees."
-  t208: "noesia acp exécute Noesia comme serveur ACP pour l'intégration à VS Code, Zed et JetBrains."
+  t208: "Le fournisseur copilot-acp lance `copilot --acp --stdio` en sous-processus au lieu d'appeler une API HTTP ; NOESIA_COPILOT_ACP_COMMAND pointe vers un binaire hors du PATH."
   t209: "Fournisseurs personnalisés : enregistrez des endpoints nommés dans config.yaml sous custom_providers."
   t210: "NOESIA_EPHEMERAL_SYSTEM_PROMPT injecte un prompt système qui n'est jamais conservé dans l'historique."
   t211: "credential_pool_strategies prend en charge les rotations fill_first, round_robin, least_used et random."
@@ -4072,7 +4010,7 @@ tips:
   t227: "Les commandes sudo simples sont réécrites automatiquement pour recevoir SUDO_PASSWORD depuis .env — aucune saisie interactive nécessaire."
   t228: "Les helpers d'execute_code exigent des imports explicites : from noesia_tools import json_parse, shell_quote, retry."
   t229: "Les 7 outils sandbox d'execute_code (web_search, terminal, read/write/search/patch) passent par RPC — ils n'entrent jamais dans le contexte."
-  t230: "Lire 3 fois ou plus la même région d'un fichier déclenche un avertissement. À partir de 4, c'est bloqué pour éviter les boucles."
+  t230: "Relire d'affilée exactement la même région inchangée d'un fichier est refusé d'emblée — le blocage intervient au plus tard à la quatrième lecture de ce genre. Utilise le contenu que tu as déjà."
   t231: "write_file et patch détectent si un fichier a été modifié de l'extérieur depuis la dernière lecture et signalent qu'il est périmé."
   t232: "Le format de patch V4A prend en charge les directives Add File, Delete File et Move File — pas seulement Update."
   t233: "Les serveurs MCP peuvent demander des complétions LLM en retour via le sampling — l'agent devient un outil pour le serveur."
@@ -4094,7 +4032,7 @@ tips:
   t249: "Chaque interruption pendant une exécution de l'agent est consignée dans ~/.noesia/interrupt_debug.log avec horodatage."
   t250: "BROWSER_CDP_URL connecte les outils navigateur à n'importe quel navigateur de la famille Chromium en cours d'exécution — accepte WebSocket, HTTP ou host:port."
   t251: "BROWSERBASE_ADVANCED_STEALTH=true active l'anti-détection avancée avec un Chromium personnalisé (Scale Plan)."
-  t252: "La CLI passe automatiquement en mode compact dans les terminaux de moins de 80 colonnes."
+  t252: "La bannière de démarrage se réduit à une ligne compacte dans les terminaux de moins de 80 colonnes, ou avec display.compact activé."
   t253: "Les commandes rapides existent en deux types : exec (exécute directement une commande shell) et alias (redirige vers une autre commande)."
   t254: "Modèle de délégation par tâche : delegation.model et delegation.provider dans la configuration routent les sous-agents vers des modèles moins chers."
   t255: "delegation.reasoning_effort contrôle indépendamment la profondeur de réflexion des sous-agents."
@@ -4144,7 +4082,7 @@ tips:
   t299: "NOESIA_CRON_MAX_PARALLEL (4 par défaut) limite le nombre de tâches cron exécutées par tick pour que les rafales ne saturent pas vos clés."
   t300: "Les hooks du gateway vivent sous ~/.noesia/hooks/<name>/ avec HOOK.yaml + handler.py — le handler doit s'appeler `handle`."
   t301: "Les événements de hook incluent gateway:startup, session:start, agent:step et les abonnements génériques command:*."
-  t302: "Déposez une checklist ~/.noesia/BOOT.md et un hook gateway:startup l'exécutera comme agent ponctuel à chaque démarrage."
+  t302: "Les gestionnaires de hooks synchrones s'exécutent dans la boucle d'événements du gateway — déportez le travail lent dans un thread, sinon les messages se bloquent."
   t303: "noesia curator run --dry-run prévisualise ce que le curateur archiverait ou consoliderait sans rien modifier."
   t304: "noesia curator pin <skill> verrouille une skill contre l'archivage automatique comme contre l'outil skill_manage de l'agent."
   t305: "noesia curator rollback restaure les skills depuis un instantané pré-exécution — les sauvegardes vivent sous skills/.curator_backups/."
@@ -4152,12 +4090,12 @@ tips:
   t307: "credential_pool_strategies.<provider>: round_robin fait tourner les clés de façon équitable au lieu du fill_first par défaut."
   t309: "provider_routing.data_collection: deny exclut les fournisseurs qui conservent les données sur OpenRouter."
   t310: "provider_routing.require_parameters: true ne route que vers les fournisseurs prenant en charge chaque paramètre de votre requête."
-  t311: "NOESIA_TUI_RESUME=1 se rattache automatiquement à la session TUI la plus récente au lancement — pratique après une coupure SSH."
-  t312: "NOESIA_TUI_THEME=light|dark|<hex> force le thème de la TUI sur les terminaux qui ne définissent pas COLORFGBG."
-  t313: "Ctrl+G ou Ctrl+X Ctrl+E dans la TUI ouvre le tampon de saisie dans $EDITOR pour les longs prompts multilignes."
-  t314: "La TUI affiche le LaTeX en ligne — $E=mc^2$ devient des maths Unicode au lieu de TeX brut."
+  t311: "`noesia -c` reprend la session la plus récente de ce répertoire — ajoutez un nom pour en choisir une précise."
+  t312: "NOESIA_TUI_THEME=light|dark force la palette de la CLI ; NOESIA_TUI_BACKGROUND=#rrggbb en déduit clair ou sombre à partir d'un fond hexadécimal."
+  t313: "Ctrl+G (ou Échap puis g là où VSCode/Cursor capture Ctrl+G) ouvre le brouillon du composeur CLI dans $EDITOR pour les longs prompts multilignes."
+  t314: "`noesia chat -q '...' --format stream-json` émet des événements NDJSON au lieu d'une réponse finale — pensé pour l'outillage."
   t315: "noesia dashboard lance une interface web locale sur 127.0.0.1:9119 — aucune donnée ne quitte localhost."
-  t316: "noesia dashboard intègre la TUI Noesia complète dans votre navigateur via xterm.js et un PTY WebSocket."
+  t316: "`noesia --safe-mode` désactive d'un coup toutes les personnalisations : config utilisateur, injection AGENTS.md/mémoire, plugins et serveurs MCP."
   t317: "Déposez un YAML dans ~/.noesia/dashboard-themes/ avec deux couleurs de palette pour rhabiller tout le tableau de bord."
   t318: "Les plugins du tableau de bord se déposent tels quels : manifest.json + bundle JS dans ~/.noesia/dashboard-plugins/ — aucun build npm requis."
   t319: "layoutVariant: cockpit dans un thème du tableau de bord ajoute une barre latérale gauche de 260px que les plugins peuvent remplir via l'emplacement sidebar."
@@ -4173,8 +4111,8 @@ tips:
   t329: "API_SERVER_ENABLED=true lance un point de terminaison compatible OpenAI à côté du gateway, pour Open WebUI et LibreChat."
   t330: "GATEWAY_PROXY_URL met en place une configuration scindée : les E/S des plateformes en local, le travail de l'agent délégué à un serveur API distant."
   t331: "MATRIX_DEVICE_ID fixe un ID d'appareil stable pour l'E2EE — sans lui, les clés changent à chaque démarrage et le déchiffrement de l'historique casse."
-  t332: "TELEGRAM_WEBHOOK_SECRET est obligatoire dès que TELEGRAM_WEBHOOK_URL est défini — générez-le avec openssl rand -hex 32."
-  t333: "batch_runner.py --resume reconnaît les prompts déjà traités par leur texte, donc réordonner le jeu de données ne relance pas le travail terminé."
+  t332: "TELEGRAM_GROUP_ALLOWED_USERS contrôle qui peut utiliser le bot dans les groupes Telegram ; les IDs de chat vont dans TELEGRAM_GROUP_ALLOWED_CHATS."
+  t333: "Les ajouts de trajectoire prennent un verrou sur tout le fichier, donc des écrivains concurrents ne peuvent pas entrelacer une ligne et corrompre le JSONL."
   t334: "/new démarre une nouvelle session sur place (alias /reset) — nouvel ID de session, historique vierge, la CLI reste ouverte."
   t335: "/clear efface l'écran du terminal ET démarre une nouvelle session — un seul raccourci pour repartir à zéro visuellement."
   t336: "/history affiche la conversation en cours directement dans la CLI sans la quitter — pratique pour une relecture rapide."
@@ -4186,7 +4124,7 @@ tips:
   t342: "/toolsets liste tous les toolsets disponibles pour savoir ce qu'accepte -t/--toolsets."
   t343: "/voice tts bascule en mode TTS seul — l'agent répond à voix haute mais vous continuez à taper vos prompts."
   t344: "/reload-skills rescanne ~/.noesia/skills/ pour que les skills déposées apparaissent sans redémarrer la session."
-  t345: "/indicator kaomoji|emoji|unicode|ascii choisit le style de l'indicateur d'activité de la TUI affiché pendant les exécutions de l'agent."
+  t345: "`/context all` décompose la fenêtre de contexte par skill et par toolset — voyez ce qui mange le budget avant /compress."
   t346: "/debug téléverse un bundle de support (infos système + journaux) et renvoie des liens partageables — fonctionne aussi dans le chat."
   t347: "noesia -z \"<prompt>\" est le one-shot le plus pur : la réponse finale sur stdout, rien d'autre — idéal pour les pipes dans des scripts."
   t348: "noesia chat --pass-session-id injecte l'ID de session dans le prompt système pour que l'agent puisse y faire référence lui-même."
@@ -4207,7 +4145,7 @@ tips:
   t363: "NOESIA_OPTIONAL_SKILLS=name1,name2 installe automatiquement des skills supplémentaires du catalogue optionnel au premier lancement de chaque profil."
   t364: "NOESIA_BUNDLED_SKILLS pointe vers une arborescence personnalisée de skills embarquées — utilisé par les paquets Homebrew et Nix."
   t365: "NOESIA_DUMP_REQUEST_STDOUT=1 écrit la charge utile de chaque requête API sur stdout plutôt que dans les fichiers journaux."
-  t366: "NOESIA_OAUTH_TRACE=1 journalise (avec masquage) les échanges et renouvellements de tokens OAuth pour déboguer l'authentification des fournisseurs."
+  t366: "NOESIA_DEBUG_INTERRUPT=1 trace les boucles d'attente de l'outil terminal : entrée/sortie, détection d'interruption/timeout et battements ~30s."
   t367: "NOESIA_STREAM_RETRIES (3 par défaut) contrôle le nombre de tentatives de reconnexion en cours de flux lors d'erreurs réseau passagères."
   t368: "NOESIA_GATEWAY_BUSY_ACK_ENABLED=false supprime les accusés de réception ⚡/⏳/⏩ quand un utilisateur écrit à un agent occupé."
   t369: "NOESIA_AGENT_NOTIFY_INTERVAL (180s par défaut) définit la fréquence à laquelle le gateway envoie un point d'avancement sur les tours longs."

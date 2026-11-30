@@ -12,6 +12,7 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import Literal, cast
 
 from noesia_cli.steward import UPDATE_MECHANISMS
-from noesia_cli.update_channel import STABLE_TAG_RE
+
+STABLE_TAG_RE = re.compile(r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 

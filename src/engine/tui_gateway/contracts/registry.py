@@ -115,8 +115,8 @@ def validate_params(contract: MethodContract | ServerRequestContract, params: di
             if err.get("type") == "extra_forbidden":
                 loc = ".".join(str(p) for p in err.get("loc", ())) or "params"
                 return None, (f"invalid params for {contract.name}: {loc}: {err.get('msg')} — the client and "
-                              "the Noesia backend are out of sync (different versions); run `noesia update` "
-                              "and restart both")
+                              "the Noesia backend are out of sync (different versions); install matching "
+                              "versions of both and restart")
     return params, None
 
 

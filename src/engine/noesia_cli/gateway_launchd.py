@@ -255,12 +255,12 @@ def launchd_program_arguments(command: list[str], stdout_log: Path, stderr_log: 
 
 def _timestamped_stderr_gateway_command(error_log: Path, *, external_supervisor: bool = False) -> list[str]:
     """Wrap gateway run so raw stderr lines are timestamped before file write. ``external_supervisor``
-    (launchd ProgramArguments only) adds ``--external-supervisor`` so ``noesia update`` hands back to
-    launchd, and drops ``--replace``: KeepAlive respawns would re-arm takeover, so two profiles sharing
-    a token would kill each other forever.
+    (launchd ProgramArguments only) adds ``--external-supervisor`` so a supervised gateway hands any
+    restart back to launchd instead of self-restarting, and drops ``--replace``: KeepAlive respawns
+    would re-arm takeover, so two profiles sharing a token would kill each other forever.
 
     ``external_supervisor=True`` is for launchd ProgramArguments only: the inner ``gateway run`` must carry
-    ``--external-supervisor`` so ``noesia update`` sees the flag on the live grandchild argv and hands the
+    ``--external-supervisor`` so the live grandchild argv declares it and a restart hands the
     process back to launchd instead of starting a detached watcher (#86893 / #87005). The detached nohup
     fallback stays unmarked.
     Supervised starts also drop ``--replace`` (issue #79048): a launchd service is respawned by KeepAlive,
@@ -808,7 +808,7 @@ def launchd_restart():
             return
         if pid is not None and _gw().probe_gateway_loop_liveness(pid) == _gw().GATEWAY_LOOP_WEDGED:
             # Event loop provably dead: it can't process a graceful shutdown, so a full drain wait
-            # only stalls the restart (and `noesia update`). Bounded SIGTERM → SIGKILL, ~10s.
+            # only stalls the restart. Bounded SIGTERM → SIGKILL, ~10s.
             print(f"⚠ Gateway PID {pid} event loop is unresponsive — " "skipping drain and forcing a bounded stop...")
             _gw()._escalate_wedged_gateway(pid)
             pid = None
@@ -818,8 +818,7 @@ def launchd_restart():
             # surfaces with no other feedback (desktop updater) read silence as "update stuck".
             wait_budget = _gw()._get_restart_exit_wait_budget()
             print(f"→ Stopping gateway (PID {pid}) — draining in-flight runs (up to {wait_budget:.0f}s)...")
-            from noesia_cli.update_cmd_drain_report import drain_progress_reporter
-            if _gw()._graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
+            if _gw()._graceful_restart_via_sigusr1(pid, wait_budget, on_progress=_gw().drain_progress_reporter(budget_s=wait_budget)):
                 # KeepAlive revives a planned exit, so do NOT kickstart (-k would kill the replacement) —
                 # but a clean exit doesn't prove supervision, so verify a replacement PID appears first.
                 if _gw()._wait_for_launchd_service_pid(label, pid, timeout=15.0, domain=domain):
@@ -842,7 +841,7 @@ def launchd_restart():
             _launchd_ok("✓ Service restarted")
             return
         # Captured: an unloaded job (3/113/125) is the expected case below, which
-        # prints its own ↻ line — and e.stderr feeds the update_cmd failure diagnostic.
+        # prints its own ↻ line — and e.stderr carries the failure diagnostic.
         _gw()._wait_for_api_server_port_free()
         subprocess.run(["launchctl", "kickstart", "-k", target], check=True, timeout=90, **_gw()._CAPTURE_TEXT)
         _launchd_ok("✓ Service restarted")

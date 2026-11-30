@@ -46,25 +46,14 @@ def source_build_env(base_env: dict | None = None, *, explicit: bool = False, ve
     return ensure("npm", base_env=env, explicit=explicit, verify=verify).env
 
 
-def run_in_custody(project_root: Path, command: list, label: str, **kwargs):
-    """``pm.progress.run_contained`` for a build command that writes the checkout (node, npm):
-    it and everything it starts stay in the update's custody (POSIX: the checkout lock fd, the
-    caller's process group, and every descendant killed when it exits; Windows: the owner's
-    kill-on-close job), so the checkout is never handed to a contender while one of them still
-    writes. Outside an update it is ``run_contained`` as is."""
-    from pm.progress import run_contained
-    from noesia_cli.update_custody import contained_command
-
-    with contained_command(command, root=project_root) as (argv, custody):
-        return run_contained(argv, label, **kwargs, **custody)
-
-
 def run_source_script(project_root: Path, script: str, *args: str, env: dict, label: str) -> None:
+    from pm.progress import run_contained
+
     command = [shutil.which("node", path=env["PATH"]), str(project_root / script), *args]
     # npm's deprecation warnings are the loudest lines and never actionable
     # here; they still land in the failure tail.
-    run_in_custody(project_root, command, label, hide=lambda line: line.lower().startswith("npm warn"),
-                   indent="  ", cwd=project_root, env=env)
+    run_contained(command, label, hide=lambda line: line.lower().startswith("npm warn"),
+                  indent="  ", cwd=project_root, env=env)
 
 
 def prepare_source_dependencies(project_root: Path, workspaces: tuple[str, ...], *, env: dict,
@@ -140,7 +129,6 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
     # Both current updates and historical takeover reach this in a fresh target
     # interpreter, never in the updater's pre-sync import graph.
     from noesia_cli.main_install_repair import _install_configured_features_missing_deps
-    from noesia_cli.update_stage import publish_stage
 
     failures: list[tuple[str, BaseException]] = []
 
@@ -159,7 +147,6 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
         desktop_built = False
         env: dict = {}
         workspaces = frontends + (("apps/desktop",) if desktop else ())
-        publish_stage("Updating Node dependencies")
 
         def node_dependencies(selected: tuple[str, ...]) -> None:
             # Acquiring npm is part of this step: its failure must be reported like the install's.
@@ -181,7 +168,7 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
                 failures.append(("desktop dependencies", failed[1]))
         desktop_reason = failures[-1][0] if failures else ""
         if desktop and (desktop_skipped or _headless_linux()):
-            print("  ⓘ If this host never runs the desktop app, `noesia uninstall --gui` removes it "
+            print("  ⓘ If this host never runs the desktop app, the OS installer removes it "
                   "and future updates stop building it.")
         if prepared:
             # An update that changed no TUI/web input reuses the receipted output, as the
@@ -193,16 +180,14 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
                 if source_product_current(project_root, "tui", project_root / "ui-tui/dist"):
                     print("  ✓ TUI is up to date")
                 else:
-                    publish_stage("Building the TUI")
                     attempt("TUI build", lambda: build_source_tui(project_root, env=env))
             if "web" in frontends:
                 if source_product_current(project_root, "web", project_root / "noesia_cli/web_dist"):
                     print("  ✓ Web UI is up to date")
                 else:
-                    publish_stage("Building the web UI")
                     attempt("web UI build", lambda: build_source_web(project_root, env=env))
             if desktop and not desktop_skipped:
-                desktop_built = attempt("desktop app build", lambda: _build_desktop_product(project_root, env, publish_stage))
+                desktop_built = attempt("desktop app build", lambda: _build_desktop_product(project_root, env))
                 desktop_reason = failures[-1][0] if not desktop_built else ""
         if desktop and not desktop_built:
             # One whole line the Desktop hand-off scripts match: the follow-up text is truncated
@@ -229,7 +214,7 @@ def build_update_products(project_root: Path, *, desktop: bool) -> None:
         raise ProductBuildError(failures)
 
 
-def _build_desktop_product(project_root: Path, env: dict, publish_stage) -> None:
+def _build_desktop_product(project_root: Path, env: dict) -> None:
     from noesia_cli.main_desktop import (
         _packaged_desktop_current_for_head, _refresh_installed_desktop_apps, build_prepared_desktop)
 
@@ -237,7 +222,6 @@ def _build_desktop_product(project_root: Path, env: dict, publish_stage) -> None
     if _packaged_desktop_current_for_head(desktop_dir, project_root):
         print("  ✓ Desktop app is up to date")
     else:
-        publish_stage("Building the desktop app")
         # The desktop build mutates checkout-scoped node_modules and
         # apps/desktop/release; serialize it against a concurrent manual
         # `noesia desktop` (#93940). The update path waits rather than exits:

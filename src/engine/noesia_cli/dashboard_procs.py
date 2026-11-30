@@ -6,6 +6,7 @@ call time so imports stay one-way (both of those modules import this one lazily)
 
 import contextlib
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,84 @@ from pathlib import Path
 from noesia_cli._startup_fast import is_desktop_ssh_backend_argv
 
 _PS_RUN_KWARGS = dict(capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+_HOLDER_VALUE_FLAGS_FALLBACK = frozenset({
+    "--profile", "-p", "--config", "--model", "-m", "--provider", "--reasoning", "--toolsets", "-t",
+    "--skills", "-s", "--continue", "-c", "--resume", "-r", "--oneshot", "-z", "--in", "--usage-file",
+})
+_holder_value_flags_cache: frozenset | None = None
+
+
+def _holder_value_flags() -> frozenset:
+    """Top-level CLI flags that consume a value, from the REAL parser (nargs != 0); cached per process.
+
+    Derived so the holder classifier can't drift from argparse (a handwritten subset misparsed ``--reasoning high
+    serve``). Pre-argparse profile selectors are added explicitly (stripped before argparse sees argv). Falls back
+    to a static snapshot when the parser can't import — the updater must classify holders even on a broken tree.
+
+    Introspects ``build_top_level_parser()`` (every option with nargs != 0) so the holder classifier can
+    never drift from the argparse surface (#91869 review: a handwritten subset misparsed ``--reasoning high
+    serve`` as subcommand ``high`` and ``-m dashboard serve`` as ``dashboard`` — recreating the wrong-hint
+    class).
+    """
+    global _holder_value_flags_cache
+    if _holder_value_flags_cache is not None:
+        return _holder_value_flags_cache
+    flags: set[str] = {"--profile", "-p", "--config"}
+    try:
+        from noesia_cli._parser import build_top_level_parser
+        for action in build_top_level_parser()[0]._actions:
+            if action.option_strings and action.nargs != 0:
+                flags.update(action.option_strings)
+        _holder_value_flags_cache = frozenset(flags)
+    except Exception:
+        _holder_value_flags_cache = _HOLDER_VALUE_FLAGS_FALLBACK
+    return _holder_value_flags_cache
+
+
+def _noesia_holder_subcommand(cmdline: str) -> str | None:
+    """The actual Noesia SUBCOMMAND a venv-holder argv runs, or None (callers must NOT guess a label).
+
+    Token-based, never substring (``kanban --preserve-cache`` contains "serve"): find the ``noesia_cli.main`` /
+    ``noesia(.exe)`` entry token, return the first following token that isn't a flag or a flag's value.
+
+    Profile selectors (``--profile X``, ``-p X``) are skipped like the canonical gateway matcher does. See
+    #90778.
+    """
+    try:
+        tokens = shlex.split(cmdline, posix=False)
+    except Exception:
+        tokens = cmdline.split()
+    # ``python -c <src> … -m noesia_cli.main <subcommand>``: the entry token belongs to the argv the
+    # inline source carries for a LATER spawn, not to this holder (#107002) -- unless the source is a
+    # Noesia bootstrap running the entry point in this process (#124318).
+    from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv
+    normalized = [t.strip("\"'").replace("\\", "/") for t in tokens]
+    if command_line_runs_inline_source(normalized):
+        tokens = inline_bootstrap_argv(normalized)
+        if tokens is None:
+            return None
+
+    def _is_entry(i: int, token: str) -> bool:
+        low = token.lower().strip("\"'").replace("\\", "/")
+        return (low.endswith("noesia_cli.main") and i > 0 and tokens[i - 1] == "-m") or (
+            low.rsplit("/", 1)[-1] in ("noesia", "noesia.exe")) or low.endswith("noesia_cli/main.py")
+
+    entry_idx = next((i for i, token in enumerate(tokens) if _is_entry(i, token)), None)
+    if entry_idx is None:
+        return None
+    value_flags = _holder_value_flags()
+    i = entry_idx + 1
+    while i < len(tokens):
+        token = tokens[i]
+        if token in value_flags or token.split("=", 1)[0] in value_flags:
+            i += 1 if "=" in token else 2  # --flag value consumes two tokens; --flag=value one.
+        elif token.startswith("-"):
+            i += 1
+        else:
+            return token.lower()
+    return None
+
 
 
 def _empty_result() -> dict[str, list]:
@@ -69,8 +148,8 @@ def _iter_process_table() -> list[tuple[int, str]]:
 def _scan_dashboard_processes(*, exclude_pids: set[int] | None = None) -> list[tuple[int, str]]:
     """``(pid, cmdline)`` of running ``dashboard``/``serve`` processes; empty on any scan error.
 
-    A forgotten dashboard keeps the old Python backend against the new JS bundle after
-    ``noesia update`` (every API call 401s). *exclude_pids* (Desktop's NOESIA_DESKTOP_CHILD_PID
+    A forgotten dashboard keeps a stale backend listening after the frontend moved on
+    (every API call 401s); ``noesia dashboard --stop`` reaps them. *exclude_pids* (Desktop's NOESIA_DESKTOP_CHILD_PID
     backends) are never returned.
 
     *exclude_pids* is an optional set of PIDs that must never be returned. This is used by the Noesia
@@ -82,8 +161,7 @@ def _scan_dashboard_processes(*, exclude_pids: set[int] | None = None) -> list[t
     skip = {os.getpid(), *(exclude_pids or ())}
     # Canonical token matcher, never argv substrings: ``noesia serve`` is a prefix of ``noesia
     # server`` and this list decides a SIGTERM — ``herdr --session noesia server`` (a terminal
-    # multiplexer) was killed and its unit restarted by ``noesia update`` (#121156).
-    from noesia_cli.update_cmd_windows import _noesia_holder_subcommand
+    # multiplexer) was killed and its unit restarted by update (#121156).
     try:
         found = [(pid, cmd) for pid, cmd in _iter_process_table()
                  if pid not in skip and _noesia_holder_subcommand(cmd) in ("dashboard", "serve")]
@@ -210,7 +288,7 @@ def _profile_flag_value(argv: list[str]) -> str | None:
 
 def _is_ephemeral_port_zero_backend(argv: list[str]) -> bool:
     """True for Desktop-style ``serve|dashboard --port 0`` backends — replaying them after
-    ``noesia update`` multiplies listening backends because ``--port 0`` binds a fresh port.
+    a restart multiplies listening backends because ``--port 0`` binds a fresh port.
 
     See #78821.
     """
@@ -303,9 +381,9 @@ def _filter_dashboard_respawn_candidates(
     (``NOESIA_DESKTOP_CHILD_PID``) owns their lifecycle. These are also the PPID-1 orphans that previously
     multiplied across updates because ``--port 0`` always binds a fresh free port. 2. A foreign install's
     backend is owned by that install's supervisor/user. 3. 4. See #78821, #94030.
-    Intentionally does **not** blanket-skip every PPID-1 process: a prior ``noesia update`` respawn detaches
+    Intentionally does **not** blanket-skip every PPID-1 process: a prior respawn detaches
     with ``start_new_session=True``, so fixed-port manual backends are reparented to init and must still be
-    eligible for the next update's #40449 restart.
+    eligible for the next restart sweep (#40449).
     """
     if own_home is None:
         try:
@@ -461,7 +539,7 @@ def _is_detached_session_leader(pid: int, tty: str) -> bool:
 
     Messaging-gateway bots and profile actions started from ``/api/gateway/*`` are such processes:
     they are the user's, not the dashboard's, and must survive a dashboard stop. A hosted
-    ``noesia --tui`` child is a session leader too (``pty.fork``) but owns the pts whose master the
+    hosted PTY child is a session leader too (``pty.fork``) but owns the pts whose master the
     dashboard held, so its tty column is set and it stays in the sweep.
 
     Known gap: the turn-isolation ``tui_gateway.compute_host`` and ``slash_worker`` children are
@@ -484,8 +562,8 @@ def _posix_descendants(roots: list[int]) -> dict[int, tuple[int, int | None]]:
     BEFORE the kill: once the root dies its children are reparented and the PPID link is gone.
     Detached session leaders (see ``_is_detached_session_leader``) are pruned together with their own
     subtrees. So is the calling process with its subtree and its ancestor chain: ``noesia dashboard
-    --stop`` / ``noesia update`` run from a shell escape inside the hosted Chat TUI are same-session
-    descendants of the backend, and sweeping them would SIGTERM the caller mid-run (POSIX twin of the
+    --stop`` run from a shell escape inside the hosted Chat TUI is a same-session
+    descendant of the backend, and sweeping it would SIGTERM the caller mid-run (POSIX twin of the
     Windows #98814 hazard). The start-time fingerprint is the PID-reuse guard (same one
     ``_kill_pids_windows`` uses). Empty on scan failure → root-only kill, the historical behaviour.
     """
@@ -582,9 +660,9 @@ def _kill_stale_dashboard_processes(
     restart_managed: bool = False, already_restarted_units: set[str] | None = None,
     scope_home: str | None = None,
 ) -> dict[str, list]:
-    """Kill running ``noesia dashboard`` / ``noesia serve`` processes (update end, ``--stop``).
+    """Kill running ``noesia dashboard`` / ``noesia serve`` processes (``--stop``).
 
-    With ``restart_managed`` (update only) systemd-owned PIDs get their unit restarted after the
+    With ``restart_managed`` systemd-owned PIDs get their unit restarted after the
     kill (systemd treats our SIGTERM as a clean stop, so ``Restart=on-failure`` never fires) and
     manual PIDs are respawned from captured argv. PIDs owned by *already_restarted_units* (no
     ``.service`` suffix) are left untouched, not killed twice.
@@ -594,17 +672,17 @@ def _kill_stale_dashboard_processes(
     used by ``dashboard --stop`` and the per-profile update cleanup.
 
     Manually-started dashboards are not auto-restarted because we don't know the original launch args
-    (--host, --port, --insecure, --tui, --no-open). See #68934.
+    (--host, --port, --insecure, --no-open). See #68934.
     *already_restarted_units* names units (no ``.service`` suffix) the caller already handled directly —
-    e.g. ``noesia update``'s systemd fleet-restart loop, which restarts, declines (without root) or fails
-    ``noesia-serve*``/``noesia-dashboard*`` units, reporting each, before this function runs. Without excluding them,
+    restarted, declined (without root) or failed ``noesia-serve*``/``noesia-dashboard*`` units, reporting
+    each, before this function runs. Without excluding them,
     a Serve-only install's freshly restarted process is found again here and restarted a second time for
     no benefit (review on #83595), and a declined system unit is retried into a polkit prompt (#141021).
     """
     from noesia_cli import main_dashboard as _dash
 
     _dash_unit = str(getattr(_dash, "_DASHBOARD_SYSTEMD_UNIT", "noesia-dashboard.service")).removesuffix(".service")
-    # The update's fleet loop already handled the dashboard unit (restarted it, or declined for lack
+    # The caller already handled the dashboard unit (restarted it, or declined for lack
     # of root and printed the manual command): a second attempt here restarts a healthy unit twice,
     # or retries without --no-ask-password and dumps a polkit/tty error under the same advice (#141021).
     if (restart_managed and _dash_unit not in (already_restarted_units or ())
@@ -754,24 +832,12 @@ def _norm_exe(path) -> str:
         return str(path).lower()
 
 
-def _detect_concurrent_noesia_instances(
-    scripts_dir: Path, *, exclude_pid: int | None = None) -> list[tuple[int, str]]:
-    """Historical main export: stop old updaters without scanning live shims.
-
-    PM stages a fresh generation instead of replacing a mapped noesia.exe.
-    Returning an empty list would let old callers continue into that mutation.
-    """
-    from noesia_cli._old_updater import stop_for_relaunch
-    stop_for_relaunch()
-
-
 def _is_desktop_local_serve_cmdline(command: str) -> bool:
     """True for the Desktop-local shape ``noesia serve [--isolated] --host 127.0.0.1 --port 0``.
 
     Long-lived headless serves (``--host <tailscale-ip> --port 9119``) must never match —
     those are operator-managed remote backends that legitimately run with ppid 1.
     """
-    from noesia_cli.update_cmd_windows import _noesia_holder_subcommand
     # Canonical token matcher, never argv substrings: ``kanban --preserve-cache`` contains "serve" and
     # ``vim notes about noesia serve`` contains both markers — this predicate decides a kill.
     if _noesia_holder_subcommand(command) != "serve":

@@ -1,5 +1,5 @@
 """``noesia chat`` resume-argument steps split out of ``noesia_cli.main``: ``--resume @claude/@codex``
-imports, and recreating a removed ``--tui -w`` worktree a resumed session needs (N8)."""
+imports, and recreating a removed ``-w`` worktree a resumed session needs (N8)."""
 
 import os
 import sys
@@ -39,7 +39,7 @@ def _frozen_cwd(db, session_id) -> str:
 
 
 def recreate_resumed_tui_worktree(args) -> None:
-    """A resumed session whose frozen cwd is a ``-w`` / ``--tui -w`` tree that quit removed gets that
+    """A resumed session whose frozen cwd is a ``-w`` tree that quit removed gets that
     tree back before attaching, or the owner refuses every turn ``workspace_unavailable`` (N8)."""
     if not getattr(args, "resume", None) or getattr(args, "worktree", False):
         return

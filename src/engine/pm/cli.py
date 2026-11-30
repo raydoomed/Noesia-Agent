@@ -314,11 +314,10 @@ def _install_python_environments(extras: list[str], *, sync: bool, test_environm
         from pm.install import sync_venv
 
         try:
-            # Default the venv to the [all] feature set — the same thing
-            # `noesia update` force-syncs on every run (update_cmd.py) and
-            # the installers' old `--extra all` did. sync_venv unions, so
+            # Default the venv to the [all] feature set, the same thing the
+            # installers' old `--extra all` did. sync_venv unions, so
             # any lazy extras already recorded survive this; it only makes
-            # a fresh bootstrap match what the first update would do.
+            # a fresh bootstrap start from the full closure.
             sync_venv(extras or ["all"], explicit=True)
             print(f"✓ venv{' +' + ' +'.join(extras) if extras else ''}")
         except InstallError as e:
@@ -359,7 +358,7 @@ def cmd_install(args) -> int:
         from pm.defaults import record_declined
 
         # Persisted before anything installs: later bare installs and
-        # `noesia update` read the same record, so the opt-out sticks.
+        # update read the same record, so the opt-out sticks.
         record_declined(add=without)
     defaults: list[str] = []
     if not (args.names or extras):
@@ -782,10 +781,13 @@ def cmd_status(args) -> int:
 
 
 def cmd_repair(args) -> int:
-    from noesia_cli._early_recovery import recover_if_needed
-    from pm.paths import repo_root
+    """Rebuild the recorded dependency generation (pm repair)."""
+    from pm.recovery import repair_dependencies
 
-    if not recover_if_needed(repo_root(), explicit=True):
+    try:
+        repair_dependencies(repo_root())
+    except (InstallError, OSError, RuntimeError) as exc:
+        print(f"pm repair failed: {exc}", file=sys.stderr)
         return 1
     print("Restart Noesia to use the repaired dependency environment.")
     return 0

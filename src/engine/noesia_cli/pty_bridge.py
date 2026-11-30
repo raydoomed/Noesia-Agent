@@ -1,9 +1,10 @@
-"""PTY bridge for `noesia dashboard` chat tab.
+"""POSIX pseudo-terminal plumbing for a child process behind a PTY.
 
-Wraps a child process behind a pseudo-terminal so its ANSI output can be streamed to xterm.js and
-keystrokes fed back in; the only caller is the ``/api/pty`` WebSocket endpoint in
-``noesia_cli.web_server``. POSIX-only: depends on ``fcntl``, ``termios`` and ``ptyprocess`` (native
-Windows would need a separate ConPTY/``pywinpty`` implementation).
+Wraps a child process behind a pseudo-terminal so its ANSI output can be streamed and keystrokes fed
+back in. Retained for the dashboard's PTY session registry (``pty_session.PtySessionRegistry``) and
+its shutdown reaping; no chat route spawns it any more.
+POSIX-only: depends on ``fcntl``, ``termios`` and ``ptyprocess`` (native Windows would need a
+separate ConPTY/``pywinpty`` implementation).
 """
 
 from __future__ import annotations

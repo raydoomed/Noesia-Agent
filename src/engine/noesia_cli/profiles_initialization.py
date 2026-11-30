@@ -25,13 +25,13 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
         from noesia_cli.default_soul import DEFAULT_SOUL_MD
         _seed_file_if_missing(profile_dir / "SOUL.md", DEFAULT_SOUL_MD)
 
-    # Opt-out marker read by seed_profile_skills() and `noesia update`'s all-profile sync
+    # Opt-out marker read by seed_profile_skills() and update's all-profile sync
     # (the feature still works via the empty skills/ dir if this fails).
     if no_skills:
         _seed_file_if_missing(
             profile_dir / NO_BUNDLED_SKILLS_MARKER,
             "This profile opted out of bundled-skill seeding (`noesia profile create --no-skills`).\n"
-            "Delete this file to re-enable sync on the next `noesia update`.\n",
+            "Delete this file to re-enable bundled-skill sync.\n",
         )
 
     # Migrate config-only clones now so desktop/status don't warn that a just-created

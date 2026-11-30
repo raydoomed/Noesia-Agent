@@ -7,7 +7,7 @@ license: MIT
 platforms: [linux, macos, windows]
 metadata:
   noesia:
-    tags: [noesia, setup, configuration, multi-agent, spawning, cli, gateway, bots, bot-mode, features, themes, skins, desktop-plugins, tui-widgets, petdex, development]
+    tags: [noesia, setup, configuration, multi-agent, spawning, cli, gateway, bots, bot-mode, features, themes, skins, desktop-plugins, petdex, development]
     related_skills: [claude-code, codex, opencode]
 ---
 
@@ -68,7 +68,6 @@ noesia proxy                   # OpenAI-compatible local proxy backed by your OA
 $NOESIA_HOME/skills/        Installed skills
 ~/.noesia/skins/            Custom themes (see references/themes.md)
 ~/.noesia/desktop-plugins/  Desktop app UI plugins (see references/desktop-plugins.md)
-~/.noesia/tui-widgets/      TUI widget apps (see references/tui-widgets.md)
 ~/.noesia/pets/             Installed pet mascots (see references/petdex.md)
 ~/.noesia/state.db          Canonical session store (SQLite + FTS5)
 ~/.noesia/sessions/         Gateway routing index, request dumps, *.jsonl transcripts
@@ -96,7 +95,6 @@ Profiles use `~/.noesia/profiles/<name>/` with the same layout. When a profile i
 | Webhook routes and event-driven runs | `references/webhooks.md` |
 | A custom theme/skin ("synthwave theme", "change the gold ●") | `references/themes.md` + `templates/skin.yaml` |
 | A desktop app UI element (pane, widget, ⌘K command, page) | `references/desktop-plugins.md` + `templates/plugin.js` |
-| A live TUI panel or modal widget (ticker, clock, dashboard) | `references/tui-widgets.md` + `templates/clock.mjs` |
 | Pet mascots — install, select, scale, diagnose | `references/petdex.md` |
 | Windows-specific issues (keybinds, WinError 10106, BOM) | `references/windows-quirks.md` |
 | Debugging: voice, tools missing, gateway, aux models | `references/troubleshooting.md` |
@@ -193,8 +191,8 @@ terminal(command="tmux new-session -d -s resumed 'noesia --resume 20260225_14305
 ## Surfaces (quick orientation)
 
 - **Desktop app** (`noesia desktop` / `noesia gui`) — native Electron app for macOS/Linux/Windows: streaming chat, session list, Cmd+K palette, drag-and-drop files, native notifications, per-profile remote-gateway login. Extend it with UI plugins — `references/desktop-plugins.md`.
-- **Web dashboard** (`noesia dashboard`) — full admin panel: messaging channels, MCP catalog, webhooks, memory, profile builder, plus an embedded `noesia --tui` chat. Secured behind an OAuth/token gate.
-- **Ink TUI** (`noesia --tui` or `display.interface: tui`) — terminal UI with docked widget apps — `references/tui-widgets.md`.
+- **Web dashboard** (`noesia dashboard`) — full admin panel: messaging channels, MCP catalog, webhooks, memory, profile builder, plus an embedded chat. Secured behind an OAuth/token gate.
+- **Classic CLI** (`noesia` / `noesia chat`) — prompt_toolkit terminal REPL; the only interactive terminal surface.
 - **OpenAI-compatible proxy** (`noesia proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it — no API key.
 
 ## Hard Invariants (never violate, regardless of what you loaded)

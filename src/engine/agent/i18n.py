@@ -164,9 +164,8 @@ def _load_catalog(lang: str, home: str | None = None) -> dict[str, str]:
 def surface_catalog(lang: str, surface: str = i18n_layers.CORE_SURFACE) -> dict[str, str]:
     """What ``i18n.catalog`` serves for one surface: packs > overlay > bundled ``locales/<lang>.<surface>.yaml``.
 
-    The core surface omits the bundled layer (the Python renderer already has it); the TUI ships only an
-    English catalog in-tree, so its bundled translations live in ``locales/<lang>.tui.yaml`` and ride
-    along here."""
+    The core surface omits the bundled layer (the Python renderer already has it).
+    """
     lang = _normalize_lang(lang)
     merged: dict[str, str] = {}
     if surface != i18n_layers.CORE_SURFACE:
@@ -243,9 +242,17 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
         return value
 
 
+def catalog_keys(lang: str | None = None) -> tuple[str, ...]:
+    """Every dotted key the merged catalog carries for ``lang`` (bundled + overlay + packs)."""
+    home = _current_home()
+    target = _normalize_lang(lang, home) if lang else _resolve_language(home)
+    return tuple(_load_catalog(target, home))
+
+
 __all__ = [
     "DEFAULT_LANGUAGE",
     "SUPPORTED_LANGUAGES",
+    "catalog_keys",
     "get_language",
     "language_options",
     "reset_language_cache",

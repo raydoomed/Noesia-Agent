@@ -101,7 +101,6 @@ def publish_launchers(project_root: Path, *, create: bool = True) -> None:
 
 def sync(project_root: Path | None = None, *, check: bool = False) -> dict:
     """Report or sync dependencies. A malformed install stamp is a build error."""
-    from noesia_cli.update_stage import publish_stage
 
     root = Path(project_root) if project_root is not None else _project_root()
     if _is_sealed(root):
@@ -117,7 +116,6 @@ def sync(project_root: Path | None = None, *, check: bool = False) -> dict:
             return {"state": "current", "ok": True}
         if check:
             return {"state": "would-sync", "ok": True}
-        publish_stage("Updating Python dependencies")
         refuse_foreign_owned_venv(root)
         pm.sync_venv(explicit=True, project_root=root, evict_incompatible_plugins=True)
         collect_superseded_generations(root)
@@ -161,103 +159,6 @@ def _is_read_only_gateway_status(command: list[str]) -> bool:
     return command[:2] == ["gateway", "status"]
 
 
-def completion_pending_path(project_root: Path) -> Path:
-    """Marker for a source update whose dependency sync committed but whose tail
-    (launchers, products, maintenance) has not finished.
-
-    Lives beside PM's facts, not in the checkout: it is per-install state, and a
-    root-level file would trip the ZIP updater's dirty-tree check.
-    """
-    from pm.environments import install_state_dir
-
-    return install_state_dir(project_root) / "source-completion-pending"
-
-
-def arm_completion(project_root: Path) -> Path:
-    """Persist the tail obligation before selecting a new dependency generation."""
-    pending = completion_pending_path(project_root)
-    pending.parent.mkdir(parents=True, exist_ok=True)
-    pending.write_text("source update tail not finished\n", encoding="utf-8")
-    return pending
-
-
-#: Relaunch-driven completion retries are bounded (#122206): a tail that keeps
-#: failing re-runs on every launch ("every launch burns ~4 minutes"), so after
-#: this many consecutive failures the tail waits out a backoff window before
-#: trying again, and past the cap it stops self-starting entirely and leaves
-#: the marker for an explicit ``noesia update`` instead. The counter is the
-#: tail's own attempt record beside the pending marker: same lifetime, same
-#: install scope, cleared by the same success path.
-COMPLETION_RETRY_BACKOFF_ATTEMPTS = 2
-COMPLETION_RETRY_BACKOFF_SECONDS = 15 * 60
-COMPLETION_RETRY_MAX_ATTEMPTS = 6
-
-
-def _completion_attempts_path(project_root: Path) -> Path:
-    return completion_pending_path(project_root).with_name("source-completion-attempts")
-
-
-def _record_completion_attempt(root: Path, *, failed: bool) -> None:
-    """Track consecutive completion-tail failures beside the pending marker.
-
-    The pending marker itself is armed *before* the tail runs (a crash between
-    the dependency commit and the tail must leave the obligation), so the
-    marker alone cannot distinguish "never tried" from "tried and failed N
-    times". The attempts record can: success clears both, failure bumps it.
-    """
-    record = _completion_attempts_path(root)
-    if not failed:
-        record.unlink(missing_ok=True)
-        return
-    try:
-        attempts = int(record.read_text(encoding="utf-8-sig").strip() or "0") + 1
-    except (OSError, ValueError):
-        attempts = 1
-    try:
-        record.write_text(f"{attempts}\n", encoding="utf-8")
-    except OSError:
-        pass  # a read-only install state degrades to unbounded retries, never blocks boot
-
-
-def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:
-    """``(may_retry_now, attempts, backoff_seconds)`` for the owed tail.
-
-    Never raises; an unreadable record answers ``(True, 0, 0)`` — the
-    historical unbounded behavior — because a bookkeeping failure must not
-    stop a launch from finishing its own update.
-    """
-    import time as _time
-
-    record = _completion_attempts_path(project_root)
-    try:
-        attempts = int(record.read_text(encoding="utf-8-sig").strip() or "0")
-    except (OSError, ValueError):
-        return True, 0, 0
-    if attempts <= 0:
-        return True, 0, 0
-    if attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
-        return False, attempts, 0
-    if attempts < COMPLETION_RETRY_BACKOFF_ATTEMPTS:
-        # A single failure is the historical case (a flaky tail that a plain
-        # relaunch fixes): retry immediately, exactly as before (#122206's
-        # "the next launch owes the tail only" contract).
-        return True, attempts, 0
-    try:
-        mtime = record.stat().st_mtime
-    except OSError:
-        return True, attempts, 0
-    reference = (now or _time.time)()
-    age = max(0.0, reference - mtime)
-    if age >= COMPLETION_RETRY_BACKOFF_SECONDS:
-        return True, attempts, COMPLETION_RETRY_BACKOFF_SECONDS
-    return False, attempts, int(COMPLETION_RETRY_BACKOFF_SECONDS - age)
-
-
-def clear_completion(root: Path) -> None:
-    completion_pending_path(root).unlink(missing_ok=True)
-    _completion_attempts_path(root).unlink(missing_ok=True)
-
-
 def refuse_foreign_owned_venv(project_root: Path) -> None:
     """Refuse cross-user mutation before PM changes the selected environment (#83529)."""
     if not hasattr(os, "geteuid"):
@@ -289,30 +190,6 @@ def refuse_foreign_owned_venv(project_root: Path) -> None:
             )
 
 
-#: The completion tails import the CLI (so prepare_launch) while the pending marker is armed.
-#: The lock-ancestry check covers that only under a live claim; an unwritable, expired or
-#: absent one (an installer run) would start a tail inside the tail, recursively.
-_TAIL_SCRIPTS = frozenset({"source_completion.py", "update_completion.py"})
-
-
-def _is_tail_script(root: Path, argv0: str) -> bool:
-    """Exact own-script identity; argv is not inherited by the processes a tail spawns."""
-    script = Path(argv0)
-    return script.name in _TAIL_SCRIPTS and script.resolve().parent == root / "noesia_cli"
-
-
-def _supervised_child() -> bool:
-    """A launcher-marked child: booted by a manager, not a user's shell.
-
-    Launcher markers only — not INVOCATION_ID, which systemd exports to every
-    descendant: an ordinary noesia command inside a CI runner still owes its repair.
-    Parsed as a truthy flag, so an explicit ``0``/``false`` does not suppress the tail.
-    """
-    return any(
-        os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
-        for name in ("NOESIA_SUPERVISED_CHILD", "NOESIA_S6_SUPERVISED_CHILD")
-    )
-
 
 def _tree_matches_completed_stamp(root: Path) -> bool:
     """True when the checkout is the exact clean tree the last install/update completed.
@@ -322,7 +199,7 @@ def _tree_matches_completed_stamp(root: Path) -> bool:
     stale venv only needs re-provisioning and a marker armed BEFORE that stamp is a
     leftover from a previous home/install, never a rebuild of the same SHA (fresh
     Windows installs and pristine NOESIA_HOMEs hit exactly this: #123314). A marker
-    armed after the stamp is newer debt (a same-commit ``noesia update`` that failed
+    armed after the stamp is newer debt (a same-commit dependency sync that failed
     or was killed) and is still owed. Boot-time adoption also stamps HEAD but builds
     nothing, so its stamp (``adoptedAt``) is not evidence; neither is a dirty tree.
     """
@@ -341,222 +218,69 @@ def _tree_matches_completed_stamp(root: Path) -> bool:
 
 
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
-    """Finish a self-managed source update before importing app dependencies.
+    """Return the store interpreter when this checkout's dependencies are stale.
 
-    PM's successful input stamp signals a finished dependency sync; the
-    ``source-completion-pending`` marker signals the tail still owed after it,
-    so a tail that failed is retried on the next launch WITHOUT rebuilding
-    dependencies that are already current. Old updaters need not write a
-    marker (and cannot accidentally clear this obligation).
-    A supervised child leaves that tail to ``noesia update`` when its dependencies
-    are current: its manager restarts it on every start, so a sticky marker would
-    re-run the tail (and its environment builds) on each boot until the disk fills.
-    Return the store interpreter when this process must restart cleanly.
+    The launch-time source-update tail went away with the in-place updater:
+    dependency publication is PM's, and a stale generation is rebuilt by
+    ``noesia pm repair`` — never by a tail this process finishes.
     """
     import os
     import sys
 
     root = Path(project_root).resolve()
-    # sys.argv[0] is this process's script identity; *argv* carries only the command.
-    if _is_tail_script(root, sys.argv[0]):
-        return None
-
     from noesia_cli._parser import command_argv
-    from noesia_cli.steward import read_install_stamp
 
     command = command_argv(argv)
     if (command[:1] == ["pm"]
             or _METADATA_FLAGS & set(argv)
-            # This is the recovery path shown by the Desktop when a pending update has
-            # fenced the gateway. Completing that same tail first can take minutes and
-            # leaves the user without the fence diagnosis or a usable restart remedy.
             or _is_read_only_gateway_status(command)
             or os.environ.get("NOESIA_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):
         return None
+    from noesia_cli.steward import read_install_stamp
+
     stamp = read_install_stamp(root)
-    if not stamp:
-        from noesia_cli.post_update import step_adopt_blessed_checkout
-
-        step_adopt_blessed_checkout(root)
-        stamp = read_install_stamp(root)
-    if stamp.get("updateMechanism") != "self":
+    if not stamp or stamp.get("updateMechanism") != "self":
         return None  # Developer checkouts and packaged runtimes retain their owner.
-
     import pm
+    from pm.environments import owning_home_root
     from noesia_cli._launchers import resolve_store_python
-    from noesia_cli.update_lock import UpdateLock, read_live_update
 
     current = pm.venv_is_current(project_root=root)
-    from pm.environments import owning_home_root
-
     owner = owning_home_root(root)
     if owner is not None:
         return _prepare_borrowed_launch(root, owner, current=current)
-    pending = completion_pending_path(root)
-    owed_to_cli = current and pending.is_file() and _supervised_child()
-    _may_retry, _attempts, _backoff = completion_retry_state(root)
-    if not _may_retry and _attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
-        # The tail has failed often enough that every relaunch re-running it
-        # does more harm than good (#122206: "every launch burns ~4 minutes").
-        # Leave the marker for an explicit `noesia update`; say so once.
-        print(
-            f"noesia: a source update could not be finished automatically "
-            f"({_attempts} attempts); run `noesia update` from a shell to finish it",
-            file=sys.stderr, flush=True,
-        )
-    elif not _may_retry:
-        # Backoff window not yet elapsed: skip this launch's retry without
-        # noise (the record's age tracks the wait), leaving the marker armed.
-        pass
-    elif not owed_to_cli and (not current or pending.is_file()):
-        # The marker alone first (a process the live update spawned runs under its claim and
-        # inherits no checkout lock); install_root still names the checkout whose held lock
-        # keeps a dead update's marker (R6: refused as held, never reclaimed).
-        lock = UpdateLock(install_root=root, checkout_first=False)
-        if not lock.acquire():
-            raise RuntimeError("an update is still running; wait for it to exit, then relaunch Noesia")
-        try:
-            # Under the launching update's own claim (its pid is our ancestor) a process it
-            # spawned owes no tail: that obligation is the updater's.
-            if not lock.acquired and read_live_update(install_root=root) is not None:
-                if current:
-                    return None
-                # A process the update spawns before its dependencies are current (a restarted
-                # gateway) would boot on a tree built for another interpreter. Sync — never the
-                # tail, which is the updater's — then relaunch below into a current install.
-                _sync_source_dependencies(root, arm=False)
-                if not pm.venv_is_current(project_root=root):
-                    # Relaunching would land back here and sync again, forever.
-                    raise RuntimeError("dependency sync left this install out of date")
-            else:
-                # The tail mutates the checkout: ACQUIRE its lock (R2), never sample it. A free
-                # marker over a held checkout lock is a killed update whose tree (its completion
-                # child) still runs.
-                if not lock.acquire_checkout(root):
-                    raise RuntimeError("an update is still running; wait for it to exit, then relaunch Noesia")
-                _finish_source_update(root, current=current, pending=pending)
-        finally:
-            lock.release()
     python = resolve_store_python(root)
     if python is None:
-        raise RuntimeError("source update has no managed Python; run `noesia pm install`")
-    # Lexical identity, never resolve(): PM spells the store path through
-    # NOESIA_HOME (which may carry '..') while sys.executable arrives
-    # normalized, so a raw compare re-execs every child forever (#122513). A
-    # venv interpreter symlinked to the same binary is still a different
-    # interpreter (its own sys.prefix) and must re-exec once.
+        raise RuntimeError("source checkout has no managed Python; run `noesia pm install`")
     same = os.path.normcase(os.path.abspath(python)) == os.path.normcase(os.path.abspath(sys.executable))
     if not current or not same:
         publish_launchers(root)
         return python
-    if owed_to_cli:
-        # Left owed, not dropped: say so (once, in the process that boots) where an
-        # operator of the unit will read it.
-        print("noesia: a source update is unfinished; run `noesia update` from a shell to finish it",
-              file=sys.stderr, flush=True)
     return None
 
 
 def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path | None:
     """Launch a checkout that another data root owns (#123238).
 
-    Dependency state is per data root, so a borrowing root -- a test's temporary
-    ``NOESIA_HOME``, a per-task home -- still gets an environment of its own, synced exactly
-    as a process spawned under a live update syncs. The rest is the checkout's, and so the
-    owner's: launchers, product builds, post-update maintenance, the install stamp and the
-    owner's own update markers. None of it is armed, run or published from here, so a
-    borrowing launch cannot rebind the shared launchers, rebuild products another root is
-    serving, or race the owner's tail under a lock that lives in a different home.
+    Dependency state is per data root, so a borrowing root still gets an environment of its own.
+    Launchers, product builds and the install stamp stay the owner's.
     """
     import os
     import sys
     import pm
     from noesia_cli._launchers import resolve_store_python
-    from noesia_cli.update_lock import UpdateLock
 
     if not current:
-        lock = UpdateLock(install_root=root, checkout_first=False)  # R6, as in prepare_launch
-        if not lock.acquire():
-            raise RuntimeError("an update is still running; wait for it to exit, then relaunch Noesia")
-        try:
-            _sync_source_dependencies(root, arm=False, borrowed_from=owner)
-        finally:
-            lock.release()
+        _sync_source_dependencies(root, arm=False, borrowed_from=owner)
         if not pm.venv_is_current(project_root=root):
-            # Relaunching would land back here and sync again, forever.
             raise RuntimeError("dependency sync left this install out of date")
     python = resolve_store_python(root)
     if python is None:
-        raise RuntimeError("source update has no managed Python; run `noesia pm install`")
+        raise RuntimeError("source checkout has no managed Python; run `noesia pm install`")
     same = os.path.normcase(os.path.abspath(python)) == os.path.normcase(os.path.abspath(sys.executable))
     return python if not current or not same else None
-
-
-def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
-    """Sync dependencies when they are stale, then run the tail the marker still owes."""
-    import sys
-    from noesia_cli._early_recovery import _marker_owner_is_live
-    from pm.environments import activation_environment
-
-    if not current:
-        # Existing markers guard liveness, never create the completion obligation.
-        # Current post-sync verification children can boot under a live updater.
-        legacy_markers = (root / ".update-incomplete", root / ".lazy-refresh-incomplete")
-        if any(_marker_owner_is_live(marker) for marker in legacy_markers):
-            raise RuntimeError("an update is still running; wait for it to exit, then relaunch Noesia")
-        print("noesia: completing source-update dependencies...", file=sys.stderr, flush=True)
-        completed = _tree_matches_completed_stamp(root)
-        # ponytail: commit-only match; a product dir deleted by hand is rebuilt on demand
-        # by its own entry point (the TUI/web freshness gates), not here.
-        _sync_source_dependencies(root, arm=not completed)
-        if completed:
-            clear_completion(root)
-            return
-    elif _tree_matches_completed_stamp(root):
-        # The stamp names HEAD, so the last install/update already built this tree:
-        # a pending marker is a leftover from a previous home/install, not an
-        # interrupted update, and owing nothing is quieter than announcing one.
-        clear_completion(root)
-        return
-    else:
-        print("noesia: finishing an interrupted source update...", file=sys.stderr, flush=True)
-    # Sync commits the dependency generation, but a source update also owes
-    # the product builds and the post-build maintenance -- the tail every
-    # install and finished update shares (noesia_cli/source_completion.py).
-    # Those builds need PM's selected interpreter with its dependencies
-    # activated, so hand that file THIS interpreter and let it re-exec
-    # itself, exactly as the installers do.
-    desktop_app = root / "apps/desktop"
-    desktop = ((desktop_app / "dist/index.html").is_file()
-               or any((desktop_app / "release").glob("*")))
-    # The tail's progress lines go to stderr: this is an automatic repair in
-    # front of whatever command the user ran, and that command may be
-    # emitting machine-readable stdout (a JSON probe, a piped query).
-    from noesia_cli.update_custody import CustodyRefused, run
-
-    # The completion child stays in this launch's checkout custody (POSIX: it inherits the lock
-    # fd; Windows: created suspended and bound to the lock owner's kill-on-close job), so a
-    # contender never sees the checkout free while it builds. A child the job refuses never runs:
-    # the tail stays owed.
-    try:
-        code = run(
-            [sys.executable, "-I", "-B", "-u",
-             str(root / "noesia_cli/source_completion.py"),
-             "--source", str(root), "--finish-update",
-             *(("--desktop",) if desktop else ())],
-            inherit_lock=True, cwd=root, env=activation_environment(root), stdout=sys.__stderr__,
-        ).returncode
-    except CustodyRefused as exc:
-        print(f"noesia: {exc.reason}", file=sys.stderr, flush=True)
-        code = 1
-    if code != 0:
-        _record_completion_attempt(root, failed=True)
-        raise RuntimeError(
-            "source update completion failed; run `noesia update` to finish it"
-        )
-    clear_completion(root)
 
 
 def _sync_source_dependencies(root: Path, *, arm: bool, borrowed_from: Path | None = None) -> None:
@@ -584,7 +308,7 @@ def _sync_source_dependencies(root: Path, *, arm: bool, borrowed_from: Path | No
     # Main-era installs have no PM ledger; carry what their venv held.
     # Established PM installs retain their recorded extras and plugin union instead.
     extras = legacy_selection(root) if not runtime_facts_path(root).is_file() else None
-    # Same order as `noesia update`: an interrupted update or a hand-run
+    # Tools before the venv: an interrupted sync or a hand-run
     # `git pull` leaves this tree's lockfile ahead of the installed tools.
     ensure_tools_for_sync()
     pm.sync_venv(extras, explicit=True, project_root=root, evict_incompatible_plugins=True)

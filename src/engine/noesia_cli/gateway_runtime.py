@@ -33,7 +33,7 @@ class GatewayEndpoint:
     # default multiplexer's root when the profile is served by it.
     control_home: str | None = None
     # Commit the owner BOOTED from (its ``identify`` ``code_sha``); None when it cannot name one.
-    # A gateway that outlived ``noesia update`` keeps serving old code, so an attaching client
+    # A gateway that outlived update keeps serving old code, so an attaching client
     # compares this with its own checkout and restarts the owner instead of re-attaching it.
     code_sha: str | None = None
 
@@ -323,32 +323,7 @@ def discover_gateway_endpoint(profile_home: str | Path, *, timeout: float = 2.0)
 
 
 def _update_fenced(homes) -> bool:
-    """True while an update owns the install, judged the way main's launchers and the Desktop
-    judge ``.noesia-update-in-progress``: a live (or still being written) marker, or a dead or
-    malformed one while the checkout lock is held (a killed update's tree still runs). A dead
-    marker over a free lock is a killed update: it never blocks a launch.
-
-    Read-only: a client never clears the updater's fence; the launch-time reclaim
-    (``update_lock.read_live_update``) and the next update remove a dead marker. A marker that
-    exists but cannot be read is unjudgeable and fences.
-    """
-    import time
-    from noesia_cli import update_lock
-
-    for fence_home in homes:
-        path = fence_home / update_lock.MARKER_NAME
-        try:
-            raw = path.read_bytes()
-            if not raw:
-                # An exclusive first publish in flight (contract A3), not yet a dead claim.
-                if time.time() - path.stat().st_mtime < update_lock.EMPTY_MARKER_GRACE_SECONDS:
-                    return True
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return True
-        if update_lock.judge_marker(raw)[0] in {"live", "ours"} or update_lock.checkout_lock_held():
-            return True
+    """No in-place update can fence this checkout."""
     return False
 
 

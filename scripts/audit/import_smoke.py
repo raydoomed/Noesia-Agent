@@ -46,3 +46,5 @@ print(f"MODULES {len(set(names)) - len(skip)} FAILS {len(fails)}")
 for name, err, tb in fails:
     print(f"FAIL {name} -> {err}")
     print(tb)
+
+raise SystemExit(1 if fails else 0)

@@ -4,7 +4,7 @@ The dashboard's ``/chat`` tab used to spawn every fresh TUI in the dashboard pro
 launch directory, so from a phone or browser there was no way to say "work in ~/code/foo".
 This lists the same projects and discovered repositories the Desktop sidebar shows (the
 per-profile ``projects.db`` plus session-derived and scanned git roots) so the SPA can offer
-a picker, and ``/api/pty?cwd=`` (``chat_ws``) honours the choice.
+a picker, and the dashboard chat honours the choice.
 """
 
 from __future__ import annotations

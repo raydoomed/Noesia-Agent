@@ -49,7 +49,7 @@ def _parse_dashboard_runtime(command: str) -> tuple[str, str, int] | None:
     The mode is the canonical holder subcommand, never an argv substring: this gates the launchd
     backend inventory (a kill + kickstart path) and ``--status`` (#121156).
     """
-    from noesia_cli.update_cmd_windows import _noesia_holder_subcommand
+    from noesia_cli.dashboard_procs import _noesia_holder_subcommand
     mode = _noesia_holder_subcommand(command)
     if mode not in ("dashboard", "serve"):
         return None
@@ -419,7 +419,7 @@ def _respawnable_command_for_current_install(argv: list[str]) -> list[str]:
 
 
 def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
-    """Respawn manually-started dashboards after ``noesia update``, detached, logging to
+    """Respawn manually-started dashboards after update, detached, logging to
     ``logs/dashboard-restart.log``; returns the argvs that failed to spawn. Callers pre-filter via
     ``_filter_dashboard_respawn_candidates`` (no Desktop ``--port 0`` backends, capped per profile).
 
@@ -467,112 +467,6 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
     # The caller's argv, not the spawned one: callers match it against the stopped PID's
     # captured cmdline to book the runtime as not brought back (#109290).
     return [original for original, _, _ in failed]
-
-
-class _UpdateOutputStream:
-    """stdout/stderr wrapper for ``noesia update``: mirrors to ``logs/update.log`` and, once the
-    terminal vanishes (BrokenPipe/OSError/ValueError), drops screen output instead of the update."""
-
-    _BROKEN = (BrokenPipeError, OSError, ValueError)
-
-    def __init__(self, original, log_file):
-        self._original = original
-        self._log = log_file
-        self._original_broken = False
-
-    def write(self, data):
-        # Mirror to the log file first — it's the most reliable destination.
-        if self._log is not None:
-            with contextlib.suppress(Exception):
-                self._log.write(data)
-        if not self._original_broken:
-            try:
-                return self._original.write(data)
-            except self._BROKEN:
-                self._original_broken = True  # terminal vanished; keep updating
-        return len(data) if isinstance(data, (str, bytes)) else 0
-
-    def flush(self):
-        if self._log is not None:
-            with contextlib.suppress(Exception):
-                self._log.flush()
-        if self._original_broken:
-            return
-        try:
-            self._original.flush()
-        except self._BROKEN:
-            self._original_broken = True
-
-    def isatty(self):
-        if self._original_broken:
-            return False
-        try:
-            return self._original.isatty()
-        except Exception:
-            return False
-
-    def fileno(self):
-        # Defer to the underlying stream; callers handle failures as when unwrapped.
-        return self._original.fileno()
-
-    def __getattr__(self, name):
-        return getattr(self._original, name)
-
-
-def _install_hangup_protection(gateway_mode: bool = False):
-    """Protect ``cmd_update`` from SIGHUP (→ SIG_IGN, inherited by pip/git children) and broken pipes
-    (stdio wrapped in ``_UpdateOutputStream``). SIGINT/SIGTERM are left alone — legitimate cancels.
-    Gateway updates are already detached, but still need the log mirror for the
-    Desktop progress watchdog. Returns state for ``_finalize_update_output``."""
-    state = {
-        "prev_stdout": sys.stdout, "prev_stderr": sys.stderr, "log_file": None, "installed": False}
-
-    import signal as _signal
-
-    if not gateway_mode and hasattr(_signal, "SIGHUP"):
-        # Non-main thread: update still runs, just without hangup protection.
-        with contextlib.suppress(ValueError, OSError):
-            _signal.signal(_signal.SIGHUP, _signal.SIG_IGN)
-
-    # Any failure here is non-fatal; we just skip the wrap.
-    try:
-        # Late-bound import so tests can monkeypatch it to simulate setup failure. The ROOT
-        # home, never a sticky profile's: the update mutates the shared checkout, and the
-        # Desktop and the hand-off scripts read <root>/logs/update.log.
-        from noesia_constants import get_default_noesia_root as _get_root_home
-        logs_dir = _get_root_home() / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        log_file = open(logs_dir / "update.log", "a", buffering=1, encoding="utf-8")
-
-        import datetime as _dt
-
-        stage = "continued on the pulled code" if os.environ.get("NOESIA_UPDATE_POST_SWAP") == "1" else "started"
-        log_file.write(f"\n=== noesia update {stage} {_dt.datetime.now().isoformat(timespec='seconds')} ===\n")
-
-        state["log_file"] = log_file
-        sys.stdout = _UpdateOutputStream(state["prev_stdout"], log_file)
-        sys.stderr = _UpdateOutputStream(state["prev_stderr"], log_file)
-        state["installed"] = True
-    except Exception:
-        state["log_file"] = None
-
-    return state
-
-
-def _finalize_update_output(state):
-    """Restore stdio and close the update.log handle opened by ``_install_hangup_protection``."""
-    if not state:
-        return
-    if state.get("installed"):
-        with contextlib.suppress(Exception):
-            sys.stdout = state.get("prev_stdout", sys.stdout)
-        with contextlib.suppress(Exception):
-            sys.stderr = state.get("prev_stderr", sys.stderr)
-    log_file = state.get("log_file")
-    if log_file is not None:
-        with contextlib.suppress(Exception):
-            log_file.flush()
-            log_file.close()
 
 
 def _report_dashboard_status() -> int:
@@ -890,7 +784,7 @@ def _attach_to_host_backend(args, headless_backend: bool) -> None:
 
     * the owner must ANSWER on its recorded port and identify itself (a record alone cannot see a
       graceful-shutdown window or a foreign listener that inherited the port) — a supervisor or
-      `noesia update` relaunch landing in that window would otherwise exit 0 with NOTHING
+      update relaunch landing in that window would otherwise exit 0 with NOTHING
       listening, reporting success for a dead service;
     * an explicitly typed ``--port``/``--host`` the owner cannot serve is a REFUSAL naming the
       owner, never a silent redirect. It exits 78 (EX_CONFIG), the deliberate-refusal code

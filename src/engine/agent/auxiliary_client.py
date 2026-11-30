@@ -168,8 +168,8 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
             logger.warning(
                 "agent.process_bootstrap.build_keepalive_http_client is "
                 "unavailable — mixed/stale install detected (#64333). Falling "
-                "back to the SDK default HTTP client. Run `noesia update` (or "
-                "reinstall the Desktop app) to resync the runtime.")
+                "back to the SDK default HTTP client. Reinstall Noesia (or "
+                "the Desktop app) to resync the runtime.")
         client = None
     return {"http_client": client} if client is not None else {}
 

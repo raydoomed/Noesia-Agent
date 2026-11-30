@@ -1,7 +1,7 @@
 """Code-skew retirement for Desktop-owned ``noesia serve --isolated`` backends reached over SSH.
 
 Such a backend belongs to a Desktop on another machine: the host's updater never restarts it (only
-the remote client holds its token and owner nonce), so after ``noesia update`` it keeps serving the
+the remote client holds its token and owner nonce), so after update it keeps serving the
 code it imported at startup against a tree that has moved on, and lazily imports new modules into
 an old process. The idle watchdog (``web_server_idle_exit``) only fires once every client has left,
 which a connected Desktop never does.
@@ -37,12 +37,8 @@ def should_retire_for_skew(*, skew: Skew, update_in_progress: bool) -> bool:
 
 
 def _update_in_progress() -> bool:
-    try:
-        from noesia_cli.update_lock import update_in_progress
-
-        return update_in_progress()
-    except Exception:
-        return True  # cannot prove the swap is over: wait
+    """No in-place update can hold this checkout mid-swap."""
+    return False
 
 
 def _run_retirement_watchdog(server, *, observe: Callable[[], Optional[str]], fence, poll_s: float,

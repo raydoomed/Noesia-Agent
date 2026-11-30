@@ -8,7 +8,6 @@ import time as _time
 
 from pathlib import Path
 from typing import NoReturn
-from noesia_cli import _early_recovery as _early_recovery_mod
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("noesia_cli.main")
@@ -80,12 +79,6 @@ def _clear_lazy_refresh_incomplete_marker() -> None:
 _UPDATE_REEXEC_ENV = "NOESIA_UPDATE_REEXEC"
 
 
-def _reexec_dependency_sync_off_windows_shim() -> NoReturn:
-    """Stop a mixed old-code/new-files updater at the retired sync boundary."""
-    from noesia_cli._old_updater import stop_for_relaunch
-    stop_for_relaunch()
-
-
 def _is_windows() -> bool:
     return sys.platform == "win32"
 
@@ -112,140 +105,6 @@ def _noesia_exe_shims(scripts_dir: Path) -> list[Path]:
     # rewrite and quarantine it.
     names.add("noesia-gateway")
     return [scripts_dir / f"{name}.exe" for name in sorted(names)]
-
-
-_PENDING_RENAME_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager"
-_PENDING_RENAME_VALUE = "PendingFileRenameOperations"
-
-
-def _filter_pending_shim_renames(entries: list[str], shims: list[Path]) -> tuple[list[str], int]:
-    """Drop our ``<shim>`` -> ``<shim>.old.<stamp>`` pairs from a PendingFileRenameOperations
-    value (a flat REG_MULTI_SZ of (source, target) pairs shared with other installers).
-    Returns the entries to keep and how many pairs were dropped."""
-    import ntpath
-
-    def _norm(value: str) -> str:
-        path = str(value).lstrip("!")
-        path = path.removeprefix("\\??\\")
-        return ntpath.normcase(ntpath.normpath(path))
-
-    shim_paths = {_norm(str(shim)) for shim in shims}
-    kept: list[str] = []
-    removed = 0
-    for index in range(0, len(entries) - 1, 2):
-        source, target = entries[index], entries[index + 1]
-        source_norm = _norm(source)
-        if source_norm in shim_paths and _norm(target).startswith(f"{source_norm}.old."):
-            removed += 1
-        else:
-            kept.extend((source, target))
-    if len(entries) % 2:
-        kept.append(entries[-1])
-    return kept, removed
-
-
-def _cleanup_pending_shim_renames(scripts_dir: Path) -> int:
-    """Drop reboot renames older Noesia versions queued for our shims: ``MOVEFILE_DELAY_UNTIL_REBOOT``
-    fallbacks outlive the update that queued them and move away whatever sits at the shim path
-    at next boot — even a shim a later repair just wrote. Needs elevation; a no-op otherwise."""
-    if not _is_windows():
-        return 0
-    try:
-        import winreg
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE, _PENDING_RENAME_KEY, 0,
-            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE,
-        ) as key:
-            entries, value_type = winreg.QueryValueEx(key, _PENDING_RENAME_VALUE)
-            if value_type != winreg.REG_MULTI_SZ or not isinstance(entries, list):
-                return 0
-            kept, removed = _filter_pending_shim_renames(entries, _noesia_exe_shims(scripts_dir))
-            if not removed:
-                return 0
-            if kept:
-                winreg.SetValueEx(key, _PENDING_RENAME_VALUE, 0, winreg.REG_MULTI_SZ, kept)
-            else:
-                winreg.DeleteValue(key, _PENDING_RENAME_VALUE)
-            return removed
-    except (OSError, ValueError):
-        return 0
-
-
-# Fresh orphan files can belong to an updater still running.
-_QUARANTINE_GRACE_SECONDS = 15 * 60
-
-
-def _quarantine_stamp_ms(stale: Path) -> int | None:
-    """The ``.old.<unix-ms>`` stamp in a quarantine filename; ``None`` (not ours — neither rescued
-    nor deleted) otherwise. Parsed from the NAME, not ``st_mtime``: ``rename`` preserves the
-    shim's mtime (when uv wrote it), not when it was quarantined."""
-    try:
-        return int(stale.name.rsplit(".old.", 1)[1])
-    except (IndexError, ValueError):
-        return None
-
-
-def _recover_update_debts_on_startup() -> None:
-    """The startup half of a previous update, run on every launch before dispatch."""
-    # Dependency recovery already ran before imports. Report any fleet restart
-    # still owed by a previous update without restarting services here.
-    if "update" not in sys.argv[1:]:
-        try:
-            from noesia_cli.update_cmd_fleet import _warn_pending_fleet_restart_on_startup
-
-            _warn_pending_fleet_restart_on_startup()
-        except Exception:  # a startup warning never blocks the launch it warns about
-            logger.debug("pending fleet restart check failed", exc_info=True)
-    from noesia_cli.update_pause_record import recover as _recover_paused_gateways
-    # Unconditional: recover() itself skips the PARSED `update`/`gateway run` commands; a raw argv
-    # value equal to "update" (`--resume update`) is no reason to strand paused gateways.
-    _recover_paused_gateways()  # a killed `noesia update` left gateways paused (Windows)
-
-
-def _cleanup_quarantined_exes(scripts_dir: Path | None = None) -> None:
-    """Sweep — and where necessary RESCUE — ``noesia.exe.old.*`` from updates.
-
-    Called early on every invocation. Two cases an unconditional ``unlink()`` gets wrong:
-    (1) orphan rescue — ``noesia.exe`` missing while ``noesia.exe.old.*`` exists means the .old
-    file is the ONLY surviving copy (update died between rename and uv's write); put it back via
-    the same retry-and-report helper the update-time restore uses. (2) concurrency — a fresh
-    quarantine file may belong to an update in flight in another process; leave anything inside
-    the grace window alone. Silent no-op on non-Windows, nothing to do, or locked/permission errors.
-
-    Deleting it converts a one-rename recovery into a full reinstall. See #75584.
-    """
-    if not _is_windows():
-        return
-    scripts_dir = scripts_dir if scripts_dir is not None else _venv_scripts_dir()
-    if scripts_dir is None:
-        return
-    from noesia_cli.main import PROJECT_ROOT
-    from noesia_cli.update_lock import update_in_progress
-
-    if update_in_progress(PROJECT_ROOT):
-        return  # every quarantine may be that update's own, mid rename-back
-    _cleanup_pending_shim_renames(scripts_dir)
-    now = _time.time()
-    try:
-        candidates = [
-            (stamp, stale) for stale in scripts_dir.glob("*.exe.old.*")
-            if (stamp := _quarantine_stamp_ms(stale)) is not None]
-    except OSError:
-        return
-    # Newest first by PARSED stamp: lexicographic order breaks when a stray ``.old.999`` exists.
-    candidates.sort(key=lambda pair: pair[0], reverse=True)
-    for stamp, stale in candidates:
-        try:
-            original = stale.with_name(stale.name.rsplit(".old.", 1)[0])
-            if not original.exists():
-                # Orphan rescue: last copy of the shim — retry ladder + recovery message.
-                _early_recovery_mod.restore_quarantined_shims([(original, stale)])
-                continue
-            if now - stamp / 1000.0 < _QUARANTINE_GRACE_SECONDS:
-                continue  # may be a live quarantine from a concurrent update
-            stale.unlink()
-        except OSError:
-            pass  # still locked or in use — try again next run
 
 
 def _configured_features_missing_deps() -> list[tuple[str, str, str]]:

@@ -16,8 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from noesia_cli.config import format_docker_update_message, recommended_update_command_for_method
-from noesia_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
+from noesia_cli.config import recommended_update_command_for_method
 from noesia_cli.version_info import get_version_info
 from noesia_cli.web_deps import LateState, late
 from noesia_cli.web_server_gateway import _ACTION_LOG_FILES
@@ -27,8 +26,6 @@ _log = logging.getLogger("noesia_cli.web_server")
 router = APIRouter()
 status_router = APIRouter()
 
-# Late-bound so a test's monkeypatch on the owning module wins at call time.
-_dashboard_local_update_managed_externally = late("_dashboard_local_update_managed_externally", "noesia_cli.web_server_files")
 _spawn_gateway_restart = late("_spawn_gateway_restart")
 _spawn_noesia_action = late("_spawn_noesia_action", "noesia_cli.web_server_gateway")
 detect_install_method = late("detect_install_method", "noesia_cli.config")
@@ -51,18 +48,6 @@ def _server_path(name: str) -> Path:
 _ACTION_LOG_TAIL_MAX_BYTES = 256 * 1024
 _ACTION_LOG_TAIL_INITIAL_CHUNK_BYTES = 8 * 1024
 _ACTION_LOG_TAIL_MAX_CHUNK_BYTES = 64 * 1024
-
-_UPDATE_ACTION_COMPLETED_RE = re.compile(r"^=== noesia-update completed ([0-9a-f]{32}) ===$")
-_UPDATE_ACTION_STARTED_RE = re.compile(r"^=== noesia-update started .* ([0-9a-f]{32}) ===$")
-
-_MANAGED_EXTERNALLY_MESSAGE = "Noesia updates are managed outside this dashboard in containerized environments."
-
-# Per-kind dashboard error codes the UI keys on, by admission-refusal code.
-_UPDATE_REFUSAL_ERROR_CODES = {
-    "docker": "docker_update_unsupported", "image-marker": "docker_update_unsupported",
-    "image-marker-invalid": "docker_update_unsupported", "apt": "apt_update_required",
-    "nix": "nix_update_unsupported",
-}
 
 
 def _finish_action(name: str, exit_code: Optional[int], pid: Optional[int]) -> None:
@@ -119,32 +104,6 @@ def _tail_lines(path: Path, n: int) -> list[str]:
     if drop_partial_first_line and lines:
         lines = lines[1:]
     return lines[-n:]
-
-
-def _durable_completed_update_action_id(lines: list[str]) -> Optional[str]:
-    """Latest successful update id from ``update.log`` — the durable record that survives
-    the update restarting the dashboard (losing the in-memory ``Popen``/result registries).
-    Only a completion marker after the latest start marker counts, so a stale success
-    cannot mask a newer failed attempt."""
-    last_start = last_completed = -1
-    completed_action_id: Optional[str] = None
-    for index, line in enumerate(lines):
-        if line.startswith("=== noesia update started "):
-            last_start = index
-        match = _UPDATE_ACTION_COMPLETED_RE.fullmatch(line.strip())
-        if match:
-            last_completed = index
-            completed_action_id = match.group(1)
-    return completed_action_id if completed_action_id and last_completed > last_start else None
-
-
-def _latest_spawned_update_action_id(lines: list[str]) -> Optional[str]:
-    """Action id named by the latest ``noesia-update started`` header of THIS dashboard's log."""
-    for line in reversed(lines):
-        if line.startswith("=== noesia-update started "):
-            match = _UPDATE_ACTION_STARTED_RE.fullmatch(line.strip())
-            return match.group(1) if match else None
-    return None
 
 
 def _persisted_action_id(log_dir: Path, name: str) -> Optional[str]:
@@ -230,131 +189,6 @@ async def gateway_drain(request: Request):
     }
 
 
-def _update_refused(error: str, message: str, update_command: str) -> dict[str, Any]:
-    _record_completed_action("noesia-update", message, exit_code=1)
-    return {
-        "ok": False, "pid": None, "name": "noesia-update", "error": error, "message": message,
-        "update_command": update_command,
-    }
-
-
-@router.post("/api/noesia/update")
-async def update_noesia():
-    """Kick off ``noesia update`` in the background."""
-    if is_commit_build(_server_path("PROJECT_ROOT")):
-        return _update_refused("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
-
-    if _dashboard_local_update_managed_externally():
-        message = _MANAGED_EXTERNALLY_MESSAGE + " The built-in local updater is disabled here."
-        # No runnable command exists here: the outer launcher/image owns updates.
-        return _update_refused("dashboard_update_managed_externally", message, "")
-
-    # Shared admission gate: marker-first, then the docker/nix/apt heuristics —
-    # one decision with the CLI paths.
-    from noesia_cli.update_contract import evaluate_update_admission, record_refusal_receipt
-
-    refusal = evaluate_update_admission(_server_path("PROJECT_ROOT"))
-    if refusal is not None:
-        response = _update_refused(
-            _UPDATE_REFUSAL_ERROR_CODES.get(refusal.code, "update_not_in_place"), refusal.message, refusal.update_command,
-        )
-        record_refusal_receipt(refusal)
-        return response
-
-    existing = _ACTION_PROCS.get("noesia-update")
-    if existing is not None and existing.poll() is None:
-        response = {"ok": True, "pid": existing.pid, "name": "noesia-update", "already_running": True}
-        action_id = _ACTION_IDS.get("noesia-update")
-        if action_id:
-            response["action_id"] = action_id
-        return response
-
-    action_id = secrets.token_hex(16)
-    with http_failure("Failed to spawn noesia update", 500, "Failed to start update"):
-        proc = _spawn_noesia_action(["update"], "noesia-update", env_overrides={"NOESIA_ACTION_ID": action_id})
-    return {"ok": True, "pid": proc.pid, "name": "noesia-update", "action_id": action_id}
-
-
-_NON_APPLYABLE_MESSAGES = {
-    "docker": format_docker_update_message,
-    "apt": lambda: "Noesia is managed by Termux APT; run `pkg upgrade noesia-agent`.",
-}
-
-
-@router.get("/api/noesia/update/check")
-async def check_noesia_update(force: bool = False, profile: Optional[str] = None):
-    """Report whether a Noesia update is available, without applying it.
-
-    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
-    current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
-    null = check could not run), update_available, can_apply (git only — the
-    dashboard button can apply in place), update_command, message (guidance for
-    non-applyable methods) and, for git installs that are behind, commits
-    [{sha, summary, author, at}] (additive; existing consumers ignore it).
-    """
-    if is_commit_build(_server_path("PROJECT_ROOT")):
-        return {
-            "install_method": "desktop-app",
-            "current_version": get_version_info().derived_version,
-            "behind": None, "update_available": False, "can_apply": False,
-            "update_command": "", "message": COMMIT_BUILD_UPDATE_MESSAGE,
-        }
-
-    if _dashboard_local_update_managed_externally():
-        return {
-            "install_method": "managed-runtime",
-            "current_version": get_version_info().derived_version,
-            "behind": None,
-            "update_available": False, "can_apply": False,
-            "update_command": "", "message": _MANAGED_EXTERNALLY_MESSAGE,
-        }
-
-    install_method = detect_install_method(_server_path("PROJECT_ROOT"))
-    payload: dict[str, Any] = {
-        "install_method": install_method,
-        "current_version": get_version_info().derived_version,
-        "behind": None,
-        "update_available": False, "can_apply": install_method == "git",
-        "update_command": recommended_update_command_for_method(install_method), "message": None,
-    }
-    non_applyable = _NON_APPLYABLE_MESSAGES.get(install_method)
-    if non_applyable is not None:
-        payload["message"] = non_applyable()
-        return payload
-
-    # source_check.check_for_updates() handles git / nix-revision paths through the GitHub API and
-    # caches the result for 24h. ``force`` busts the cache so "Check now" reflects reality.
-    try:
-        from noesia_cli.source_check import check_for_updates
-
-        with _config_profile_scope(profile):
-            status = await asyncio.to_thread(check_for_updates, force=force)
-        behind = status.get("behind")
-    except Exception:
-        _log.exception("Update check failed")
-        behind = None
-
-    payload["behind"] = behind
-    if behind is None:
-        payload["message"] = "Couldn't reach the update source — try again later."
-    elif behind == 0:
-        payload["message"] = "You're on the latest version."
-    else:
-        payload["update_available"] = True
-        if status.get("rollback"):
-            # A stable release this build already contains: applying it moves back.
-            payload.update(rollback_to=status.get("sourceVersion"),
-                           message=f"This build is newer than stable release v{status.get('sourceVersion')}. "
-                                   "Updating moves it back to that release.")
-        # "What's changed" for the desktop's remote update overlay; best-effort
-        # (empty list on any failure). Channel + release name pick its notes source.
-        payload.update(channel=status.get("channel"), branch=status.get("branch"),
-                       source_version=status.get("sourceVersion"))
-        payload["commits"] = [{**row, "sha": row["sha"][:7], "at": row["at"] // 1000}
-                              for row in status.get("commits", [])[:20]]
-    return payload
-
-
 def _completed_exit_code(
     result: Optional[dict[str, Any]], durable_action_id: Optional[str], receipt: Optional[dict[str, Any]],
 ) -> Optional[int]:
@@ -382,40 +216,12 @@ async def get_action_status(name: str, lines: int = 200):
     requested_lines = min(max(lines, 1), 2000)
     tail = _tail_lines(log_dir / log_file_name, requested_lines)
 
-    durable_update_action_id = None
-    update_receipt_summary = action_receipt_summary = None
-    if name == "noesia-update":
-        # ``noesia update`` mirrors to the ROOT home's update.log (main_dashboard), never this
-        # dashboard's profile home: read it where it is written.
-        from noesia_cli.logs import log_file_path
-
-        durable_update_action_id = _durable_completed_update_action_id(_tail_lines(log_file_path("update"), 2000))
-        spawned_action_id = (_latest_spawned_update_action_id(_tail_lines(log_dir / log_file_name, 2000))
-                             or _persisted_action_id(log_dir, name) or _ACTION_IDS.get(name))
-        if durable_update_action_id != spawned_action_id:
-            # The root log is shared by every profile: another profile's (or an older) run's
-            # completion never certifies the action this dashboard started.
-            durable_update_action_id = None
-        if durable_update_action_id:
-            marker = f"=== noesia-update completed {durable_update_action_id} ==="
-            if marker not in tail:
-                tail = [*tail, marker][-requested_lines:]
-        # The update receipt is the durable, structured truth about the last
-        # update (written by every run, incl. refused/failed; survives the
-        # dashboard restarting itself mid-action). Surface it so clients READ
-        # the outcome instead of inferring it from liveness probes.
-        # See #81193, #87359, #91277.
-        # The store is root-wide (every profile's runs): show THIS action's receipt when one exists.
-        update_receipt_summary = _latest_update_receipt_summary(spawned_action_id)
-        if spawned_action_id and (update_receipt_summary or {}).get("action_id") == spawned_action_id:
-            action_receipt_summary = update_receipt_summary
-
     proc = _ACTION_PROCS.get(name)
     if proc is None:
         result = _ACTION_RESULTS.get(name)
         running = False
         pid = result.get("pid") if result else None
-        exit_code = _completed_exit_code(result, durable_update_action_id, action_receipt_summary)
+        exit_code = _completed_exit_code(result, None, None)
     else:
         exit_code = proc.poll()
         running = exit_code is None
@@ -425,68 +231,6 @@ async def get_action_status(name: str, lines: int = 200):
                 proc.wait(timeout=1)
             _finish_action(name, exit_code, pid)
 
-    response = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
-    if durable_update_action_id:
-        response["action_id"] = durable_update_action_id
-    if update_receipt_summary is not None:
-        response["receipt"] = update_receipt_summary
+    response = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail,
+                "action_id": None, "receipt": None}
     return response
-
-
-def _read_latest_receipt() -> Optional[dict[str, Any]]:
-    """Latest update receipt, or None on any failure (never raises)."""
-    try:
-        from noesia_cli.update_receipt import read_latest_receipt
-        return read_latest_receipt() or None
-    except Exception:
-        return None
-
-
-def _latest_update_receipt_summary(action_id: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Compact summary of dashboard action ``action_id``'s receipt when one exists, else of the
-    latest receipt (written by EVERY ``noesia update`` run, incl. refused/failed), or None; never
-    raises. Steps/skips stay in the full endpoint. ``action_id`` names the writer so a client
-    never credits another action's run.
-
-    Phase-1 bullet 3 (#91277): the receipt (written by EVERY ``noesia update`` run since #91283, including
-    refused and failed ones, with a ``latest.json`` pointer) is the durable success signal the Desktop and
-    dashboard should read instead of inferring outcomes from liveness probes across the update's stop/start
-    gap (#81193, #87359).
-    """
-    receipt = None
-    if action_id:
-        from noesia_cli.update_receipt import read_receipt_for_action
-        receipt = read_receipt_for_action(action_id)
-    receipt = receipt or _read_latest_receipt()
-    if not receipt:
-        return None
-    try:
-        post = receipt.get("post_update") or {}
-        return {
-            **{k: receipt.get(k) for k in ("outcome", "started_at", "finished_at", "action_id")},
-            "pre_sha": (receipt.get("pre_update") or {}).get("sha"),
-            "post_sha": post.get("sha"), "post_version": post.get("version"),
-            "fleet_states": sorted({str(e.get("state")) for e in receipt.get("fleet") or [] if isinstance(e, dict)}),
-            # C3: a committed run is ``success`` even while post-commit steps are owed; carry them
-            # so a client reports the owed step and its remedy instead of plain success.
-            "followups": [{"step": str(f.get("step")), "reason": str(f.get("reason") or "")}
-                          for f in receipt.get("followups") or [] if isinstance(f, dict)],
-            "user_action": receipt.get("user_action") if isinstance(receipt.get("user_action"), dict) else None,
-        }
-    except Exception:
-        return None
-
-
-@status_router.get("/api/noesia/update/receipt")
-async def get_update_receipt():
-    """The FULL latest update receipt (steps, skips, gateway restart outcome, fleet
-    matrix) plus a compact ``summary``; 404 when no update has run since receipts landed.
-    Clients read this instead of inferring success from backend liveness, which misread
-    the update's own restart gap as a failed update/boot.
-
-    See #81193, #87359, #91277.
-    """
-    receipt = _read_latest_receipt()
-    if not receipt:
-        raise HTTPException(status_code=404, detail="No update receipt found (no `noesia update` run recorded).")
-    return {"receipt": receipt, "summary": _latest_update_receipt_summary()}

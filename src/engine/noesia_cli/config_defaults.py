@@ -844,21 +844,20 @@ DEFAULT_CONFIG = {
         # continues, Shift+Enter reported distinctly. False restores the c-j submit fallback for
         # POSIX PTYs whose plain Enter arrives as LF.
         "cli_multiline_shortcuts": True,
-        # `noesia`/`noesia chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, NOESIA_TUI=1 win.
+        # The interactive interface is the prompt_toolkit REPL: "cli" is the only surface (the Ink
+        # TUI was removed, and this key is kept so existing config.yaml files still load); `--cli` wins.
         # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
         "interface": "cli", "cli_layout": "modern",
-        # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
-        # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
+        # Removed with the Ink TUI; kept only so existing config.yaml files keep loading.
         "tui_native": False,
-        # `noesia --tui` auto-resumes the most recent human-facing session (like `noesia -c`).
-        # NOESIA_TUI_RESUME=<id> always wins.
+        # Removed with the Ink TUI; kept only so existing config.yaml files keep loading.
         "tui_auto_resume_recent": False,
         # Desktop reopens the last chat/page on cold start (also in Settings → Appearance).
         "resume_last_session": True,
         # The agent may react to the user's messages with a single emoji; the desktop renders it
         # on the bubble. Off hides react_to_message entirely.
         "message_reactions": True,
-        # One-time TUI hint ("subagents working · /agents to watch live") on first delegation.
+        # Removed with the Ink TUI; kept only so existing config.yaml files keep loading.
         "tui_agents_nudge": True,
         "bell_on_complete": False,
         "bell_on_prompt": False,   # bell when a blocking prompt opens (clarify/approval/sudo)
@@ -912,7 +911,7 @@ DEFAULT_CONFIG = {
         # UI language for static messages (approval prompts, some gateway slash replies); not agent
         # responses/logs/tool outputs. en, zh, ja, de, es, fr, tr, uk; unknown → en.
         "language": "en",
-        # TUI busy indicator: kaomoji | emoji | unicode (braille) | ascii. `/indicator <style>`.
+        # Removed with the Ink TUI; kept only so existing config.yaml files keep loading.
         "tui_status_indicator": "kaomoji",
         # Seconds between idle prompt_toolkit redraws in the classic CLI; keeps wall-clock
         # status-bar read-outs ticking and the bottom chrome from going stale. 0 disables it if it
@@ -1512,8 +1511,8 @@ DEFAULT_CONFIG = {
         # LLM consolidation (umbrella-building) pass. OFF = deterministic inactivity prune only, no
         # aux-model cost. `noesia curator run --consolidate` overrides once.
         "consolidate": False,
-        # Also prune bundled built-ins (a suppression list stops `noesia update` restoring them);
-        # hub-installed skills are NEVER pruned. OFF by default: shipped skills vanishing from
+        # Also prune bundled built-ins; hub-installed skills are NEVER pruned. OFF by default:
+        # shipped skills vanishing from
         # `skills_list` because nobody loaded them for 30 days surprised people (57 gone in one
         # startup tick). true = built-ins age out like agent-created skills.
         "prune_builtins": False,
@@ -1704,7 +1703,7 @@ DEFAULT_CONFIG = {
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve
         # / Cancel via tools.slash_confirm; native buttons on Telegram/ Discord/Slack). "Always
-        # Approve" → false. NOESIA_TUI_NO_CONFIRM=1 skips the TUI modal.
+        # Approve" → false.
         "destructive_slash_confirm": True,
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
@@ -2140,9 +2139,9 @@ DEFAULT_CONFIG = {
         # adapter is parked; `noesia profile create --clone` therefore leaves messaging channels
         # behind unless --clone-channels is passed.
         "multiplex_profiles": True,
-        # May `noesia update` fold this install onto a multiplexed default gateway by itself?
+        # May the gateway fold this install onto a multiplexed default gateway by itself?
         # True (the default) keeps today's behaviour: a multi-profile install whose secondaries run
-        # their own gateways is migrated automatically after an update when nothing blocks it.
+        # their own gateways is migrated automatically at boot when nothing blocks it.
         # Set to False to choose WHEN you converge, not whether: the fold is left to you to run by
         # hand (it is not an opt-out from the one-gateway-per-host model, which has none). Only the
         # AUTOMATIC path reads this: `noesia gateway migrate --multiplex` is explicit and proceeds.
@@ -2265,12 +2264,8 @@ DEFAULT_CONFIG = {
         # processes).
         "min_interval_hours": 24,
 
-        # Notice about the compact FTS layout (reclaims ~60%+ of state.db). OPT-IN: legacy indexes
-        # stay until `noesia sessions optimize-storage` runs, since the rebuild is disk-heavy on
-        # large DBs. advise = `noesia update` prints a one-line notice with reclaimable size when a
-        # legacy index is detected (a later layout change gets a rebuild notice without a size estimate);
-        # require = the same notices worded as REQUIRED (tooling may gate on it); off = none.
-        "fts_optimize_notice": "advise",
+        # Compact FTS layout (reclaims ~60%+ of state.db) is opt-in: legacy indexes stay until
+        # `noesia sessions optimize-storage` runs, since the rebuild is disk-heavy on large DBs.
         # CJK-bigram search index (messages_fts_cjk). When the extension is built
         # (native/fts5_cjk/build.sh → ~/.noesia/lib/libfts5_cjk.so), 1-2 char CJK terms get exact
         # index matches instead of LIKE scans. True = use when present (inert otherwise); False =
@@ -2315,41 +2310,6 @@ DEFAULT_CONFIG = {
         "live_probe_timeout": 10,
     },
 
-    "updates": {
-        # Passive version/banner checks only; explicit `noesia update --check` remains enabled.
-        "check": True,
-        # Pre-update backup. quick = snapshot small critical state (pairing JSONs, cron jobs,
-        # config.yaml, .env, auth.json, profile DBs) into <NOESIA_HOME>/state-snapshots/, skipping
-        # files >1 GiB; restore via ``/snapshot``. full = quick PLUS a ``noesia backup`` zip in
-        # <NOESIA_HOME>/backups/ (``noesia import`` restores; slow on large homes; ``--backup``
-        # forces once). off = none (``--no-backup`` forces once). Legacy booleans: true -> full,
-        # false -> off.
-        # Pre-update safety backup — ONE consolidated mechanism, three modes: Files over 1 GiB (e.g. a
-        # bloated state.db) are skipped with a warning so the snapshot stays fast. This is the #48200
-        # (wrong-path wipe) safety net.
-        "pre_update_backup": "quick",
-        # Full backup zips to retain (older pruned after each success; floored to 1 so the newest is
-        # always kept). The quick snapshot always keeps exactly 1.
-        "backup_keep": 5,
-        # Uncommitted source-tree changes during NON-interactive updates (desktop, gateway — no TTY;
-        # interactive updates always stash and ask). stash = stash, pull, restore on top (conflicts
-        # stay in a git stash). discard = stash and drop after the pull (stash-and-drop, not reset
-        # --hard + clean -fd, so ignored paths like node_modules/venv are never touched).
-        "non_interactive_local_changes": "stash",
-        # If the checkout is parked on a feature branch and the tree is clean, switch to the update
-        # target (commits stay on the branch; a loud notice names it) so non-interactive updates
-        # keep working. A DIRTY tree blocks the switch and the code update is SKIPPED with a loud
-        # warning. False = never auto-switch.
-        "auto_switch_parked_branch": True,
-        # Clean parked branch with unmerged commits: switch = move to the update target, commits
-        # stay on the branch (never conflicts). update_in_place = for a maintained custom branch:
-        # merge origin/<target> INTO it after leaving a pre-update-<stamp> tag; a conflict stops the
-        # update cleanly. `noesia update --switch-branch` overrides to switch for one run.
-        "parked_branch_strategy": "switch",
-        # Refresh an installed cua-driver during `noesia update` (best-effort, macOS only). Turn off
-        # e.g. on non-admin accounts where /Applications isn't writable.
-        "refresh_cua_driver": True,
-    },
     # LSP diagnostics (pyright, gopls, rust-analyzer...) in the post-write lint check of
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.

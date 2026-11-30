@@ -9,19 +9,11 @@
 # noesia_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
 try:
     import noesia_bootstrap
-except ModuleNotFoundError as exc:  # partial `noesia update` left the bootstrap unregistered
+except ModuleNotFoundError as exc:  # partial update left the bootstrap unregistered
     if exc.name != "noesia_bootstrap":
         raise  # the bootstrap exists but cannot load: skipping it would skip PM activation
 
 import sys
-
-# `noesia-agent` runs this module without noesia_cli.main, which repairs a `noesia update` killed
-# while git wrote the new tree; do it here, before importing anything else from the checkout.
-if "noesia_cli.main" not in sys.modules:
-    from noesia_cli import _early_recovery
-
-    if _early_recovery.restore_interrupted_pull():
-        _early_recovery.relaunch_after_restore()
 
 import json
 import logging

@@ -27,7 +27,7 @@ def cmd_gateway_ensure(args) -> None:
             payload["endpoint"]["capabilities"] = sorted(result.endpoint.capabilities)
         # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
         # ``endpoint.code_sha``: a client that sees them differ is attached to a gateway that
-        # outlived ``noesia update`` and must restart it rather than re-attach.
+        # outlived update and must restart it rather than re-attach.
         from noesia_cli.version_info import get_code_identity
         payload["client_code_sha"] = get_code_identity().get("sha")
         code = ensure_exit_code(result)

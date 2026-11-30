@@ -23,6 +23,16 @@ from noesia_cli._subprocess_compat import kill_process_tree, noninteractive_git_
 from noesia_constants import get_noesia_home
 from utils import atomic_json_write
 
+
+def tracking_refspec(remote: str, branch: str) -> str:
+    """Refspec that always writes ``<remote>/<branch>``, whatever ``remote.<remote>.fetch`` says.
+
+    Narrow clones (tag-pinned ``--single-branch``, #125112) map only the tag, so a by-name fetch
+    writes FETCH_HEAD and never the tracking ref the updater resolves. The ``+`` is load-bearing:
+    on a depth-1 clone the new tip is not a descendant of the old one.
+    """
+    return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+
 logger = logging.getLogger("cli")
 
 
@@ -220,7 +230,6 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
     remote-tracking ref is used (the pre-push stale-base gate backstops genuine staleness).
     """
     from noesia_cli._subprocess_compat import noninteractive_git_env
-    from noesia_cli.update_cmd_check import tracking_refspec
 
     def _run(args, timeout: float = 20):
         return _git(args, repo_root, timeout=timeout, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
@@ -421,8 +430,8 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
 
     *sync_base* branches from the fetched remote tip (``_resolve_worktree_base``), else local
     HEAD. *name* replaces the random ``noesia-<id>``; named trees lack the ``noesia-`` prefix so
-    the pruner ages them on its slower schedule. *retain_db* (``-w``, ``--tui -w``) records the tree
-    for resume and names the profile store in the lock. A ``--tui -w`` tree outlives its launcher
+    the pruner ages them on its slower schedule. *retain_db* (``-w``) records the tree
+    for resume and names the profile store in the lock. A retained ``-w`` tree outlives its launcher
     while a session there can resume in it; a classic ``-w`` row's cwd is the repo root, so its
     reaped clean tree is recreated on resume instead.
 
@@ -800,7 +809,7 @@ def _worktree_branch_pushed_exact(
         return False
 
 
-# ``noesia pid=<pid>`` (``/worktree new``), ``noesia pid=<pid> db=<state.db>`` (``-w`` / ``--tui -w`` launch)
+# ``noesia pid=<pid>`` (``/worktree new``), ``noesia pid=<pid> db=<state.db>`` (``-w`` launch)
 # and ``noesia session=<id> db=<state.db>`` (re-lock when the TUI exits). Read raw from the admin
 # dir: plain ``list --porcelain`` C-quotes a reason holding a backslash, a quote, a control or a
 # non-ASCII byte (every Windows path), and the ``db=`` path would never parse.
@@ -808,7 +817,7 @@ _NOESIA_LOCK_RE = re.compile(r"noesia (?:pid=(\d+)|session=\S+)(?: db=(.+))?", r
 
 
 def _retain_worktree_for_session(repo_root: str, worktree_path: str, session_id: str, db_path) -> bool:
-    """Re-lock a ``--tui -w`` tree its exiting launcher retains, naming the session that uses it.
+    """Re-lock a ``-w`` tree its exiting launcher retains, naming the session that uses it.
 
     The tree stays live while any resumable session of that store works inside it
     (``_retained_tree_is_live``), not only the named one: ``/new`` leaves the older session's
@@ -849,7 +858,7 @@ _SERVED_TREE_SQL = (
 
 
 def _tree_still_served(db_path: str, worktree_path: str) -> Optional[str]:
-    """Why the gateway still needs a ``--tui -w`` tree the launcher is about to remove, or None.
+    """Why the gateway still needs a ``-w`` tree the launcher is about to remove, or None.
 
     Beyond pending admissions (``_retained_tree_is_live(pending_only=True)``): scheduled work for a
     session inside it (an active loop, heartbeat or goal continuation), another viewer still holding
@@ -905,7 +914,7 @@ def _cron_bound_to_tree(worktree_path: str, chats: set) -> bool:
 def _retained_tree_is_live(db_path: str, worktree_path: str, *, pending_only: bool = False) -> bool:
     """Whether a session that can still be resumed has its frozen cwd inside the retained tree:
     a row with history or pending gateway work (*pending_only*: pending work alone, the exiting
-    ``--tui -w`` launcher's "is the gateway still using it" check). A missing store means the
+    ``-w`` launcher's "is the gateway still using it" check). A missing store means the
     profile is gone; unreadable fails SAFE (live)."""
     import sqlite3
     from urllib.parse import quote
@@ -960,7 +969,7 @@ def _worktree_lock_is_live(repo_root: str, worktree_path: str, timeout: int = 10
 
     A Noesia tree locks with reason ``noesia pid=<pid>``; ``worktree remove --force`` refuses
     locked trees, so a crashed session's lock would keep its tree forever. A ``-w`` tree
-    also names its profile's ``state.db`` from creation, so a ``--tui -w`` launcher killed with
+    also names its profile's ``state.db`` from creation, so a ``-w`` launcher killed with
     its terminal (SIGHUP skips the exit re-lock) still keeps the tree while a resumable session's
     row cwd is inside it. A classic ``-w`` row's cwd is the repo root: its tree is only recorded,
     and a reaped clean one is recreated on resume. Fails SAFE toward "live", including a

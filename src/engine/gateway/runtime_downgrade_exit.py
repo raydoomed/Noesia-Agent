@@ -70,7 +70,7 @@ async def runtime_downgrade_watcher(runner, *, poll_s: float = POLL_S, skew_fn=N
     if skew_fn is None:
         from gateway.code_skew import detect_code_skew as skew_fn
     if update_probe is None:
-        from noesia_cli.update_lock import update_in_progress as update_probe
+        update_probe = lambda: False
     observe_skew: Callable = skew_fn
     observe_update: Callable[[], bool] = update_probe
 

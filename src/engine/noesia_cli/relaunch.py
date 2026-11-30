@@ -1,4 +1,4 @@
-"""Unified self-relaunch for Noesia CLI: preserves inherited flags (--tui, --dev, --profile, --model…)
+"""Unified self-relaunch for Noesia CLI: preserves inherited flags (--cli, --profile, --model…)
 across process replacement so ``noesia sessions browse`` / post-setup relaunch keep the user's mode."""
 
 import os

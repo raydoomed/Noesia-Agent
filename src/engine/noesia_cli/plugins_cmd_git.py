@@ -27,6 +27,22 @@ def _pc():
     return plugins_cmd
 
 
+def _intent_to_add_paths(porcelain_z: str) -> tuple[str, ...]:
+    """Paths recorded with ``git add -N`` (intent-to-add), read from NUL-separated porcelain output.
+
+    Such an entry carries the empty blob with zeroed stat data, so it is never "uptodate" and
+    ``git stash push`` rejects the whole stash with ``Entry 'X' not uptodate. Cannot merge.`` - a dead
+    end for the user, because that is the state an editor leaves behind when it shows a new file in
+    diffs. Porcelain marks it ``" A"`` (in the worktree, absent from the index); a real staged add is
+    ``"A "`` and an untracked file ``"??"``. Rename records carry a second, prefix-less field, which
+    the leading ``" A"`` test cannot match.
+    """
+    return tuple(
+        record[3:] for record in porcelain_z.split("\0")
+        if len(record) > 3 and record[0] == " " and record[1] == "A"
+    )
+
+
 _EXACT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
@@ -300,10 +316,9 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
     status = _pc()._run_plugin_git(git_exe, target, "status", "--porcelain", "-z")
     if status.returncode != 0 or not status.stdout.strip():
         return "", ""
-    # `git add -N` entries make `git stash push` fail outright (see update_cmd_stash), so promote them
-    # to real staged adds first; the checkout's own local edits are otherwise unstashable.
-    from noesia_cli.update_cmd_stash import _intent_to_add_paths
-
+    # `git add -N` entries make `git stash push` fail outright (a since-removed updater hit the
+    # same wall), so promote them to real staged adds first; the checkout's own local edits are
+    # otherwise unstashable.
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
         _pc()._run_plugin_git(git_exe, target, "add", "--", *intent_to_add)

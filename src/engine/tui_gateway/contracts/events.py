@@ -822,15 +822,86 @@ event("pet.generate.progress", PetGenerateProgressPayload, doc="Pet base-draft g
 event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing) progress.")
 
 
+# ── approvals / clarify / execution progress ─────────────────────────────────────────────────
+#
+# 这些事件的名字和字段取自真实的发射点（`gateway/session_pending_controls.py` 的 publish、
+# `gateway/run_turn_progress.py` 的 agent.step、`gateway/session_events.py` 的 replay_gap）。
+# 字段全部带默认值：`owner_forward` 用 `model_validate` 校验，缺必填字段会把整条事件丢掉。
+
+
+class ApprovalRequestPayload(Payload):
+    """``gateway/platforms/api_server.py`` — the approval prompt the runner is blocked on."""
+
+    kind: str = ""
+    prompt_id: str = ""
+    execution_generation: int = 0
+    command: str = ""
+    description: str = ""
+    choices: list[JsonValue] = Field(default_factory=list)
+
+
+class ApprovalSettledPayload(Payload):
+    """``noesia_cli/gateway_chat_view.py`` — the approval prompt was answered or withdrawn."""
+
+    prompt_id: str = ""
+    execution_generation: int = 0
+
+
+class ClarifyRequestPayload(Payload):
+    """``gateway/session_pending_controls.py`` — the agent's question card."""
+
+    kind: str = ""
+    prompt_id: str = ""
+    execution_generation: int = 0
+    question: str = ""
+    choices: list[JsonValue] = Field(default_factory=list)
+    multi_select: bool = False
+
+
+class ClarifySettledPayload(Payload):
+    """``noesia_cli/gateway_chat_view.py`` — the question card was answered or replaced."""
+
+    prompt_id: str = ""
+    execution_generation: int = 0
+
+
+class AgentStepPayload(Payload):
+    """``gateway/run_turn_progress.py`` — one agent iteration started."""
+
+    iteration: int = 0
+
+
+class SessionReplayGapPayload(Payload):
+    """``gateway/session_events.py`` — the client missed frames and has to refetch."""
+
+    replay_epoch: str = ""
+    latest_seq: int = 0
+
+
+event("approval.request", ApprovalRequestPayload, doc="An approval prompt is pending; paint it.")
+event("approval.settled", ApprovalSettledPayload, doc="The approval prompt was answered or withdrawn.")
+event("clarify.request", ClarifyRequestPayload, doc="A clarify card is pending; paint it.")
+event("clarify.settled", ClarifySettledPayload, doc="The clarify card was answered or replaced.")
+event("agent.step", AgentStepPayload, doc="One agent iteration started.")
+event("session.replay_gap", SessionReplayGapPayload, doc="Missed frames; refetch from the watermark.")
+
+
 # ── change watcher signals (payload is {} today) ─────────────────────────────────────────────
+
+
+class SessionAppendedPayload(OpenPayload):
+    """``gateway/mirror.py`` — a row written straight into a session transcript."""
+
+    session_id: str = ""
+    job_id: str = ""
+    job_name: str = ""
 
 
 class ChangeSignalPayload(OpenPayload):
     """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed."""
 
-
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
-event("session.appended", ChangeSignalPayload,
+event("session.appended", SessionAppendedPayload,
       doc="A row was written straight into a session transcript (cron delivery, send_message mirror). "
           "Global broadcast: payload carries session_id plus job_id/job_name for cron; show a notice on any open "
           "desktop (the notice is about the job, not the open session), don't merge into history.")
@@ -844,6 +915,8 @@ event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox e
 
 
 __all__ = [
+    "AgentStepPayload", "ApprovalRequestPayload", "ApprovalSettledPayload",
+    "ClarifyRequestPayload", "ClarifySettledPayload", "SessionAppendedPayload", "SessionReplayGapPayload",
     "BillingBlock", "BillingStepUpVerificationPayload", "BrowserControllerCancelPayload",
     "BrowserControllerCommandPayload", "BrowserProgressPayload", "ChangeSignalPayload", "ErrorPayload",
     "ErrorSurface", "GatewayReadyPayload",

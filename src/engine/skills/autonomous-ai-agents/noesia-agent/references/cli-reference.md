@@ -17,7 +17,7 @@ noesia [flags] [command]        (no subcommand = interactive chat)
   --skills, -s SKILL        Preload skills (comma-separate or repeat)
   --profile, -p NAME        Use a named profile
   --yolo                    Skip dangerous command approval
-  --tui / --cli             Force the Ink TUI / classic REPL
+  --cli                     Force the classic prompt_toolkit REPL
   --ignore-rules            Skip AGENTS.md/SOUL.md/memory/skill injection
   --safe-mode               Disable ALL customizations (troubleshooting)
   --pass-session-id         Include session ID in system prompt
@@ -130,7 +130,7 @@ noesia send                 One-off message through a gateway platform
 noesia pairing / plugins / insights / journey / computer-use
 noesia acp                  ACP server (IDE integration)
 noesia completion bash|zsh|fish
-noesia update / uninstall
+noesia uninstall
 ```
 
 Plugin- and provider-supplied subcommands (e.g. `noesia photon setup`) only appear once their plugin is installed/active. Importing from OpenClaw, Claude Code, Codex CLI or Cursor (`noesia import-agent <agent>`, plus the older `noesia claw migrate|cleanup`) comes from the `agent-importers` plugin; a fresh `noesia setup` that finds one of those agents offers to install it.

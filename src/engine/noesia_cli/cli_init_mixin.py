@@ -510,11 +510,9 @@ class CLIInitMixin:
         self._last_turn_interrupted = False  # /goal never auto-queues on a Ctrl+C'd turn
         self._terminal_io_broken = False  # stdout EIO: freeze UI paints instead of spinning
         self._delete_session_on_exit = False  # /exit --delete
-        # /update: relaunch() runs from run() after prompt_toolkit restored terminal modes.
         # /exit --delete: when True, the current session's SQLite history and on-disk transcripts are
         # deleted during shutdown. Set by process_command() when the user runs /exit --delete or /quit
         # --delete. Ported from google-gemini/gemini-cli#19332.
-        self._pending_relaunch: list[str] | None = None
         self._last_ctrl_c_time = 0
         # Blocking-prompt overlays (clarify / sudo / approval / slash-confirm / model picker).
         self._clarify_state = self._clarify_multi_base = None

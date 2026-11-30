@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
-# wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
+# wiped (#57828) so early recovery provably runs before third-party imports (the launch smoke test).
 # The parser internals are imported lazily below because gateway tests stub ``sys.modules["dotenv"]``.
 import dotenv
 from utils import atomic_replace, load_yaml_file_readonly, mkstemp_beside
@@ -496,10 +496,7 @@ def load_noesia_dotenv(
             logger.debug("multiplex: skipping process-global dotenv load for routed "
                          "profile home %s (credentials resolve via the profile scope)", home_path)
         if load_external_secrets:
-            from noesia_cli import _early_recovery
-
-            if not _early_recovery._should_skip_external_secret_sources():
-                hydrate_profile_secret_sources(home_path)
+            hydrate_profile_secret_sources(home_path)
         return []
 
     loaded: list[Path] = []
@@ -537,20 +534,7 @@ def load_noesia_dotenv(
             if os.environ.get(name) != value:
                 os.environ[name] = value
 
-    # External sources are skipped for the updater (dotenv + managed env still load): ``update`` must not
-    # import optional secret-manager libs (Bitwarden → cryptography → _rust.pyd) into the process replacing
-    # that env on Windows, and a fresh retry after a deferred dependency install would otherwise make the
-    # self-lock preflight exit 2 again.
-    from noesia_cli import _early_recovery
-
-    # External secret sources are skipped in two updater situations: 1. ``load_external_secrets=False`` —
-    # the caller is an ``update`` invocation that must not import optional secret-manager libraries
-    # (Bitwarden → cryptography → ``_rust.pyd``) into the process that replaces that same environment on
-    # Windows (#73381, #86735). 2. A fresh ``noesia update`` retry just completed a deferred dependency
-    # install before importing this module. Do not remap native secret-source dependencies in that same
-    # updater process or the self-lock preflight will recreate the marker and exit 2 again. Dotenv and
-    # managed env still load in both cases; only external source resolution is unnecessary for the updater.
-    if load_external_secrets and not _early_recovery._should_skip_external_secret_sources():
+    if load_external_secrets:
         _apply_external_secret_sources(home_path)
     _apply_managed_env(load_pass=load_pass)
 

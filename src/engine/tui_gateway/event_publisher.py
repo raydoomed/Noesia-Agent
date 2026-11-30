@@ -1,7 +1,6 @@
 """Best-effort WebSocket publisher transport for the PTY-side gateway.
 
-The dashboard's `/api/pty` spawns `noesia --tui`, which spawns ``tui_gateway.entry`` — three
-processes from the dashboard server. To surface events in the sidebar (`/api/events`), that gateway
+``tui_gateway.entry`` runs as its own process; to surface events in the sidebar (`/api/events`), that gateway
 opens a back-WS to the dashboard at startup and mirrors every emit through this transport as
 newline-framed JSON (no JSON-RPC envelope; ``/api/pub`` rebroadcasts bytes verbatim). Failure mode:
 silent — the agent loop must never block on the sidecar: ``send`` runs on a daemon thread, ``write``

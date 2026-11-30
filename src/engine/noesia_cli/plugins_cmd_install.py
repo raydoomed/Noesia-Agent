@@ -22,7 +22,7 @@ from noesia_cli.plugin_install_phase import InstallPhase
 logger = logging.getLogger(__name__)
 
 # Answers to the dependency questions, reused while one plugin is installed into several profile
-# homes that share one environment (memory-provider migration on ``noesia update``, #125794).
+# homes that share one environment (memory-provider migration on update, #125794).
 _shared_answers: ContextVar[Optional[dict]] = ContextVar("plugin_dependency_answers", default=None)
 
 
@@ -226,8 +226,7 @@ def _check_manifest_version(manifest: dict, plugin_name: str) -> None:
 
     reason = manifest_version_error(manifest, plugin_name)
     if reason:
-        from noesia_cli.config import recommended_update_command
-        raise _pc().PluginOperationError(f"{reason} Run {recommended_update_command()} to update Noesia.",
+        raise _pc().PluginOperationError(f"{reason} Reinstall Noesia from the install source, then retry.",
                                          failure_class="incompatible")
 
 

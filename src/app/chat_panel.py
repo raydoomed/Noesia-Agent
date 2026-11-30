@@ -9,14 +9,16 @@ from __future__ import annotations
 import json
 
 import html
+import os
 import re
 import ctypes
 import hashlib
 import logging
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, cast
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import PySide6.QtCore as QtCore
 import PySide6.QtGui as QtGui
@@ -30,6 +32,7 @@ from app import (
     global_hotkey,
     markdown_render,
     media_links,
+    preview_directive,
     reactions,
     voice_input_prefs,
 )
@@ -479,6 +482,7 @@ from app.window_geometry import (
     rect_after_resize,
     size_from_drag_free,
 )
+from app.constants import RESIZE_MARGIN, SCREENSHOT_PLACEHOLDER
 
 PANEL_WIDTH = 420
 PANEL_HEIGHT = 460
@@ -489,7 +493,6 @@ TITLE_SHORT = "Noesia"
 TITLE_FULL_MIN_WIDTH = 430
 
 
-RESIZE_MARGIN = 12
 SNAP_DISTANCE = 24
 
 STYLE = """
@@ -709,6 +712,16 @@ _REASONING_OFF = ("none", "关闭思考")
 
 _THOUGHT_DONE = "已思考"
 
+#: 会落在一条消息**中间**的卡：只记「第几条消息」不够，重铺时得按消息内偏移摆回来。
+_CUT_KINDS = ("setup_beat", "reasoning", "tool", "tool_view")
+
+#: 名字卡上那句问话。历史行里不带 question（引擎只存 beat/answer），重铺和重开程序都只能落
+#: 到这个默认：当场那张用引擎发来的本地化文案，落进历史之后就取不回来了。
+_SETUP_QUESTION = "我该怎么称呼你？"
+
+#: 每条助手消息顶上那行「Noesia」；思考比它先到时得插到卡前面，所以抽出来给两处用。
+_HEAD_MARKUP = "<span style='color:#d9b8cd;font-size:11px;'><b>Noesia</b></span><br>"
+
 _BREATHE_STAGES = (
     (),
     ((1, 0),),
@@ -889,20 +902,21 @@ _VOICE_TINT = {"muted": "#c9c3d4", "plain": "#9ad0ff", "interactive": "#b39dff"}
 
 
 def _voice_mode() -> str:
-    """当前档位存在 speech_prefs 里（和音色、Key 同一个家）。
+    """薄壳：判定在 `app.reasoning_levels.voice_mode`（main 也从那儿拿，别再从这里反向 import）。"""
+    from app.reasoning_levels import voice_mode
 
-    读不出来（文件缺了/坏了）就当「静音」：显示成「纯语音」会让人以为语音是好的，
-    一点却不出声，还不如老实显示关着。
-    """
-    try:
-        from app.speech_prefs import current as voice_prefs
+    return voice_mode()
 
-        prefs = voice_prefs()
-        if not prefs["enabled"]:
-            return "muted"
-        return "interactive" if prefs["mode"] == "interactive" else "plain"
-    except Exception:
-        return "muted"
+
+_PREVIEW_HINT = "color:#9aa4b2;"
+
+#: 粘贴超过这个字数就落成 .txt 附件（正好 3000 不转：阈值是「超过」）。
+_PASTE_AS_FILE_CHARS = 3000
+
+
+def _preview_hint(text: str) -> str:
+    """预览卡没法给时的灰字一行（跟「图片找不到」同一套颜色）。"""
+    return f"<span style='{_PREVIEW_HINT}'>{html.escape(text)}</span><br>"
 
 
 def _glyph_icon(kind: str, color: str = "#e8e8ef") -> QtGui.QIcon:
@@ -917,10 +931,10 @@ def _glyph_icon(kind: str, color: str = "#e8e8ef") -> QtGui.QIcon:
 IMAGE_SUFFIXES = media_links.IMAGE_SUFFIXES
 
 _REF_LINE = re.compile(r"@(image|file|folder|url):(`[^`\n]+`|\"[^\"\n]+\"|'[^'\n]+'|\S+)\Z")
-_SCREENSHOT_PLACEHOLDER = "[screenshot]"
+_SCREENSHOT_PLACEHOLDER = SCREENSHOT_PLACEHOLDER
 
 _NOTICE_LABELS = {
-    "auto_continue": "上次那一轮被中断了，引擎重启后自己接着跑完",
+    "auto_continue": "上次那一轮被中断了，排队已暂停，点丢弃才能解开",
     "failed_turn": "这一轮没跑成：引擎没处理，要的话把话重发一次",
 }
 _DELEGATION_DISPLAY_KIND = "async_delegation_complete"
@@ -1759,9 +1773,31 @@ class ChatPanel(QtWidgets.QWidget):
         self.sidebar.set_sessions(rows, current_id)
 
     def set_current_session(self, session_id: str) -> None:
+        old = self.current_session()
+        if old and old != session_id:
+            text = self.input.toPlainText()
+            if text.strip() or self._attachments:
+                self._drafts[old] = (text, [dict(a) for a in self._attachments])
+            self.input.setPlainText("")
+            self._clear_attachments()
+        saved = self._drafts.pop(session_id, None)
+        if saved is not None:
+            self.input.setPlainText(saved[0])
+            for item in saved[1]:
+                self._push_attachment(item)
+            self.show_notice("draft", "上次没发完的字已恢复")
         self.sidebar.set_current(session_id)
 
+    def drop_draft(self, session_id: str) -> None:
+        """会话删了：它名下那格草稿跟着扔掉；删的正是手里这场就顺手清空输入框。"""
+        self._drafts.pop(session_id, None)
+        if session_id and session_id == self.current_session():
+            self.input.setPlainText("")
+            self._clear_attachments()
+
     def _init_state(self) -> None:
+        # 起名那一轮：卡答完后同一条回答还会再来一行（工具行夹在中间），重铺时接着用原抬头。
+        self._onboarding_open = False
         self._bubble_has_text = False
         self._busy = False
         # 上一次真的把话交出去的时刻：忙起来之后再按一下（双击、长按回车的尾巴）不算「停止」。
@@ -1848,6 +1884,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._net = QtNetwork.QNetworkAccessManager(self)
         self._reason_fold: disclosure.Fold | None = None
         self._reason_text = ""
+        self._reason_turn = ""
         self._reason_steps = 0
         self._reason_started: float | None = None
         self._state_text = ""
@@ -2144,7 +2181,9 @@ class ChatPanel(QtWidgets.QWidget):
         send.setObjectName("send")
         send.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self._attachments: list[dict] = []
+        self._drafts: dict[str, tuple[str, list[dict]]] = {}
         self._clipboard_seq = 0
+        self._paste_seq = 0
         self._attach_chips: list[QtWidgets.QFrame] = []
         self._attach_retry: list[dict | None] = []
         self._attach_bar = QtWidgets.QFrame(self._frame)
@@ -2369,6 +2408,10 @@ class ChatPanel(QtWidgets.QWidget):
 
         `reason` 只进日志：窗口被清空时屏幕上东西都没了，事后只能靠这行日志判断是谁清的。
         """
+        sid = self.current_session()
+        text = self.input.toPlainText()
+        if sid and (text.strip() or self._attachments):
+            self._drafts[sid] = (text, [dict(a) for a in self._attachments])
         logger.info("[界面] 清空窗口（%s）", reason or "未说明")
         self._clear_transcript()
         # 换会话才真把图片缓存丢掉：重铺（翻页、重连）走 `_clear_transcript`，那时这些还得留着。
@@ -2392,6 +2435,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._dropped_newest = 0
         self._refresh_pending = None
         self._fold_log = []
+        self._onboarding_open = False
         self._fold_entries = {}
         self._rewind_waiting = False
         self._rewind_after_stop = None
@@ -2418,6 +2462,7 @@ class ChatPanel(QtWidgets.QWidget):
         self._destroy_msg_bars()
         self._destroy_elements()
         self._msgs = []
+        self._onboarding_open = False
         self._window_painted = 0
         # 字号/皮肤换了行高就变：下次挂动条重新量一次。
         self._bar_line_h = 0.0
@@ -2464,6 +2509,9 @@ class ChatPanel(QtWidgets.QWidget):
         self._review_folded = False
         self._review_pending = []
         self._bubble_has_text = False
+        # 这一轮的思考和它的去重账都要一起清：留着旧账，清屏后新卡会被当成「已经写过」而空掉。
+        self._reason_text = ""
+        self._reason_turn = ""
         self._last_error_key = ""
         self._hide_hover()
 
@@ -2562,7 +2610,8 @@ class ChatPanel(QtWidgets.QWidget):
             prefix = self._window.refresh(rows, more)
             # 锚点之后那截被换掉了：那里的单子坐标不再对。整页原样（换了等于没换）就别动单子。
             if len(self._window.items) - prefix != before - prefix:
-                self._trim_marks(prefix)
+                # `prefix` 是共同前缀的长度（作废阈值），新末尾是换完之后窗口的条数，不是它。
+                self._trim_marks(prefix, tail_from=before, tail_to=len(self._window.items))
             # refresh 不并屏上行：屏上那几条要么已被新页覆盖，要么原样留在窗口尾，天然不用跳。
             self._live_skip = 0
             self._dropped_newest = 0
@@ -2874,10 +2923,11 @@ class ChatPanel(QtWidgets.QWidget):
         if not front_added:
             return
         self._shift_marks(front_added)
+        before = len(self._window.items)
         back_dropped = self._window.trim_newest(self.WINDOW_MAX)
         if back_dropped:
             self._dropped_newest += back_dropped
-            self._trim_marks(len(self._window.items))
+            self._trim_marks(len(self._window.items), tail_from=before)
         self._lay_history(keep_position=True)
 
     # ---------- 单子与洞表的坐标 ----------
@@ -2891,10 +2941,31 @@ class ChatPanel(QtWidgets.QWidget):
         for hole in self._holes:
             hole[1] = int(hole[1]) + front_added
 
-    def _trim_marks(self, rows_len: int) -> None:
-        """裁尾后窗口只剩 `rows_len` 条：坐标落在它之后的一律作废（只裁不移）。"""
+    def _trim_marks(
+        self, rows_len: int, tail_from: int | None = None, tail_to: int | None = None
+    ) -> None:
+        """裁尾后窗口还剩 `rows_len` 条：坐标落在它之后的卡，看是不是坐在本场新发那几条后面。
+
+        `rows_len` 是窗口里还留着的那截的长度，也是**作废阈值**：坐标 < 它的卡原样留着。
+        `tail_from` 是裁之前窗口的条数：坐标 >= 它的卡不在窗口里，坐在本场新发那几条后面
+        （`_plan_mark` 也数它们），不能当被换掉的历史行一起丢掉——`at` 改写成 `tail_to`。
+        `tail_to` 缺省等于 `rows_len`；不传 `tail_from` 就只裁不移：>= `rows_len` 的一律作废。
+
+        两个数分开传，是因为窗口被整页换掉时（`_merge_newest_page`）作废阈值是共同前缀的
+        长度，新末尾却是换完之后窗口的条数，两者不是一个数。
+        """
         rows_len = max(0, int(rows_len))
-        self._fold_log = [e for e in self._fold_log if int(e.get("at") or 0) < rows_len]
+        threshold = None if tail_from is None else int(tail_from)
+        dest = rows_len if tail_to is None else max(0, int(tail_to))
+        kept: list[dict] = []
+        for entry in self._fold_log:
+            mark = int(entry.get("at") or 0)
+            if mark < rows_len:
+                kept.append(entry)
+            elif threshold is not None and mark >= threshold:
+                entry["at"] = dest
+                kept.append(entry)
+        self._fold_log = kept
         keep = {id(e) for e in self._fold_log}
         self._fold_entries = {k: e for k, e in self._fold_entries.items() if id(e) in keep}
         self._holes = [h for h in self._holes if int(h[1]) < rows_len]
@@ -2940,6 +3011,7 @@ class ChatPanel(QtWidgets.QWidget):
                 "text": msg.get("text"),
                 "timestamp": msg.get("at"),
                 "row_id": msg.get("row_id"),
+                "fold_cuts": msg.get("fold_cuts"),
             }
             for msg in self._msgs
             if not msg.get("hist")
@@ -3024,6 +3096,7 @@ class ChatPanel(QtWidgets.QWidget):
         """
         if self._restoring:
             return
+        self._onboarding_open = False
         if self._stream_msg is not None or self._clarify is not None or self._setup_card is not None:
             # 半截回答还在流、或者问题卡/名字卡等你点：这拍不重铺——重铺会把半截回答画成成品，
             # 把卡片抹掉（引擎还等着那个回答，卡没了就再也答不了）。这一轮收尾时补铺。
@@ -3036,9 +3109,38 @@ class ChatPanel(QtWidgets.QWidget):
         rows = list(self._window.items)
         # 开窗时并进窗口头的那几条已经在这批行里了：跳过它们，否则同一条画两遍。
         # 只活这一拍——铺完屏上那几条就带 `hist`，下一次重铺再跳过就成了漏画。
-        skip = max(0, int(self._live_skip or 0))
+        # 但并进去的是当时的**快照**：一条消息在工具调用之间不换气泡（引导那轮：问候和收尾
+        # 回复共用一个），它接着长过之后，按条数跳走会把长出来的那截整段丢掉。以屏上正文为准。
+        live = self._live_rows()
+        skip = min(max(0, int(self._live_skip or 0)), len(live), len(rows))
+        logger.info("重铺 rows=%d live=%d skip=%d interrupted=%s", len(rows), len(live), skip, self._interrupted)
         self._live_skip = 0
-        live = self._live_rows()[skip:]
+        loose = []
+        for offset in range(skip):
+            index = len(rows) - skip + offset
+            row = rows[index]
+            fresh = live[offset]
+            old_text = str(row.get("text") or "").strip()
+            new_text = str(fresh.get("text") or "").strip()
+            # 条数对得上不等于同一条消息（`_truncate_from` 的夹逼 `:8896` 过后就不是了）：
+            # 同一个角色、且一方的正文是另一方的前缀，才认定是同一气泡长出来的。
+            same_message = row.get("role") == fresh.get("role") and (
+                old_text == new_text
+                or (old_text and (new_text.startswith(old_text) or old_text.startswith(new_text)))
+            )
+            if not same_message:
+                loose.append(fresh)      # 不是同一条：不许覆盖窗口那行，仍按屏上行画
+                continue
+            if old_text == new_text:
+                continue
+            rows[index] = {
+                **row,
+                "text": fresh.get("text"),
+                "timestamp": fresh.get("timestamp") or row.get("timestamp"),
+                "fold_cuts": fresh.get("fold_cuts"),
+            }
+            self._window.items[index] = rows[index]
+        live = loose + live[skip:]
         layout = self.view.document().documentLayout()
         old_height = layout.documentSize().height()
         old_value = self.view.verticalScrollBar().value()
@@ -3089,14 +3191,56 @@ class ChatPanel(QtWidgets.QWidget):
                     self._settled_delegations[key] = found
             # 排序用单子里的原对象、不复制：`_replay_fold` 会把重画出来的卡重新挂到这条单子上，
             # 后面追加的输出才写得回日志（复制一份的话，下一次重铺就只剩当初那截）。
-            pending = sorted(self._fold_log, key=lambda e: int(e.get("at") or 0))
+            pending = sorted(
+                self._fold_log,
+                key=lambda e: (int(e.get("at") or 0), 0 if e.get("pos") == "after_head" else 1),
+            )
+            # 这一页里已经有 setup_beat 那一行：历史行自己会画名片卡，单子那条作废，免得重影。
+            if any(
+                str(item.get("role")) == "tool" and str(item.get("name")) == "setup_beat"
+                for item in rows + list(live)
+            ):
+                pending = [e for e in pending if e.get("kind") != "setup_beat"]
+            # 本场这条消息认领的单子（`fold_cuts`）由它自己按消息内偏移摆回去：别在文末再补一遍。
+            # 并进历史行的那些也在 `rows` 里（合并时把 `fold_cuts` 带过来了），两边一起数。
+            owned = {
+                id(entry)
+                for item in rows + list(live)
+                if str(item.get("text") or "").strip()
+                for entry in (item.get("fold_cuts") or ())
+            }
+            if owned:
+                pending = [e for e in pending if id(e) not in owned]
             for index, item in enumerate(rows + list(live)):
-                while pending and int(pending[0].get("at") or 0) <= index:
+                while (
+                    pending
+                    and int(pending[0].get("at") or 0) <= index
+                    and pending[0].get("pos") != "after_head"
+                ):
                     self._replay_fold(pending.pop(0))
                 before = len(self._msgs)
                 self._paint_history_item(item)
                 for msg in self._msgs[before:]:
                     msg["hist"] = index < len(rows)
+                # 只有刚铺的这一行是助手、且真画出了助手气泡，才把「贴在抬头下面」的卡放回抬头下面：
+                # 一轮只有思考、正文零字节就停了，重铺时这一行不建消息，按抬头插就落进用户气泡里。
+                row_role = str(item.get("role") or "")
+                produced = row_role == "assistant" and any(
+                    msg.get("role") == "assistant" for msg in self._msgs[before:]
+                )
+                while (
+                    pending
+                    and row_role == "assistant"
+                    and pending[0].get("pos") == "after_head"
+                    and int(pending[0].get("at") or 0) <= index + 1
+                ):
+                    entry = pending.pop(0)
+                    if produced:
+                        self._replay_fold(entry)
+                        continue
+                    # 没有抬头可贴：退回文末，并且以后也别再按抬头摆。
+                    entry.pop("pos", None)
+                    self._replay_fold(entry)
             while pending:
                 self._replay_fold(pending.pop(0))
             self._window_painted = len(rows)
@@ -3117,14 +3261,24 @@ class ChatPanel(QtWidgets.QWidget):
             self._fold_log.append(entry)
             self._fold_entries[id(fold)] = entry
         entry.update({key: value for key, value in fields.items() if value is not None})
+        msg = self._msgs[-1] if self._msgs else None
+        if kind in _CUT_KINDS and isinstance(msg, dict) and msg.get("role") == "assistant":
+            if entry.get("chars") is None:
+                seg = msg.get("seg_offset") if kind == "reasoning" else None
+                entry["chars"] = int(seg) if isinstance(seg, int) else len(self._answer_shown)
+            cuts = msg.setdefault("fold_cuts", [])
+            if not any(cut is entry for cut in cuts):
+                cuts.append(entry)
 
     def _plan_mark(self) -> int:
-        """单子的坐标：**屏上**铺到第几条（窗口里的历史行在前，本场新发的在后）。
+        """单子的坐标：窗口里的历史行在前、本场新发的在后，就是重铺时 `rows + live` 的网格位置。
 
-        用 `_window_painted` 而不是 `len(self._window.items)`：窗口可能已经接进来几条、这一拍
-        还没来得及重铺（半截回答在流），单子的坐标得跟着屏上那份走；重铺时按增量整体平移。
+        用 `len(self._window.items)` 而不是 `_window_painted`：重铺可能被挡住（半截回答在流、
+        名字卡等你点），这一拍窗口已经接进来几条、屏上还没铺，卡得按重铺后是第几条算；
+        `_window_painted` 在那儿落后，卡就贴到前一条历史行上。顶上接连更早的页时，单子按前插
+        条数整体平移由 `_shift_marks` 负责，裁尾由 `_trim_marks`。
         """
-        return self._window_painted + sum(1 for msg in self._msgs if not msg.get("hist"))
+        return len(self._window.items) + sum(1 for msg in self._msgs if not msg.get("hist"))
 
     def _note_line(self, markup: str) -> None:
         """记一行不进历史的灰字（状态/回顾/已停止/报错）：补页重铺时照原位补回来。
@@ -3133,7 +3287,16 @@ class ChatPanel(QtWidgets.QWidget):
         """
         if self._replaying_fold:
             return
-        self._fold_log.append({"at": self._plan_mark(), "kind": "line", "html": markup})
+        entry = {"at": self._plan_mark(), "kind": "line", "html": markup}
+        self._fold_log.append(entry)
+        msg = self._msgs[-1] if self._msgs else None
+        if (
+            isinstance(msg, dict)
+            and msg.get("role") == "assistant"
+            and not msg.get("hist")
+        ):
+            entry["chars"] = len(self._answer_shown)
+            msg.setdefault("fold_cuts", []).append(entry)
 
     def _note_fold_body(self, fold, chunk: str) -> None:
         """记一段正文：只有纯文本的卡（`show_tool` / 思考段）走这里。"""
@@ -3142,6 +3305,16 @@ class ChatPanel(QtWidgets.QWidget):
         entry = self._fold_entries.get(id(fold))
         if entry is not None:
             entry["body"].append(chunk)
+
+    def _mount_setup_receipt(self, answer: str):
+        """已经答过的起名卡落进流里（历史、重铺共用这一份画法）。"""
+        self._onboarding_open = True
+        fold = self._folds.new("setup_beat", "起名", open_=True)
+        card = receipt_item(_SETUP_QUESTION, answer, parent=self.view.viewport())
+        card.settle(answer)
+        card.wheel_target = self.view
+        self._folds.attach_widget(fold, card)
+        return fold
 
     def _replay_fold(self, entry: dict) -> None:
         """重铺时把一张折叠卡原样摆回来（工具行 / 思考段 / 一行灰字）。
@@ -3169,9 +3342,15 @@ class ChatPanel(QtWidgets.QWidget):
             created = self._folds.all()[before:]
             fold = created[0] if created else None
         elif entry.get("kind") == "reasoning":
-            fold = self._folds.new("reasoning", _THOUGHT_DONE, open_=False)
+            head = self._ensure_head() if entry.get("pos") == "after_head" else None
+            fold = self._folds.new(
+                "reasoning", _THOUGHT_DONE, open_=False, after=self._reason_after(head)
+            )
             for chunk in entry.get("body") or ():
                 self._folds.append(fold, chunk)
+            self._remember_reason_fold(fold)
+        elif entry.get("kind") == "setup_beat":
+            fold = self._mount_setup_receipt(str(entry.get("answer") or ""))
         else:
             fold = self._folds.new(
                 "tool",
@@ -3215,6 +3394,132 @@ class ChatPanel(QtWidgets.QWidget):
 
         return {**record, "results": settled}
 
+    def _head_slot(self):
+        """把「Noesia」抬头与正文拆成两块，返回抬头块；再调一次时抬头已经是单独一块。
+
+        `insertHtml` 把 `<br>` 落成 U+2028，抬头和正文常在同一个块里；折叠卡要贴在两者
+        之间，就得先断开这个块——块尾插一段只会落到整条消息下面。
+
+        只认最后一条是助手：思考常常比他这一轮的抬头先到（不流式的供应商），那时屏上最后
+        一条还是用户的问话，硬贴会在用户自己的气泡里多出一行「已思考」。
+        """
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is None or msg.get("role") != "assistant":
+            return None
+        head = msg.get("head_block")
+        if head is None or not head.isValid():
+            return None
+        text = head.text()
+        if text == "Noesia":
+            return head
+        cut = text.find("\u2028")
+        if cut < 0:
+            return head
+        if cut == len(text) - 1:
+            cursor = QtGui.QTextCursor(head)
+            cursor.movePosition(QtGui.QTextCursor.MoveOperation.EndOfBlock)
+            cursor.deletePreviousChar()
+            return head
+        cursor = QtGui.QTextCursor(head)
+        cursor.setPosition(head.position() + cut)
+        cursor.insertBlock()
+        cursor.deleteChar()
+        block_format = cursor.block().blockFormat()
+        block_format.setTopMargin(0)
+        cursor.setBlockFormat(block_format)
+        return head
+
+    def _reason_after(self, head):
+        """新思考卡插在哪：抬头下面；这一轮已经有卡就接在它后面。
+
+        都按抬头插的话，后到的那张会被塞进先到的那张上面（`insertBlock` 在抬头之后插，
+        第二次就把第一次挤下去了），两段思考读起来是倒序的。
+        """
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is None or head is None:
+            return head
+        prev = msg.get("reason_fold")
+        if prev is not None:
+            body = self._folds.body_blocks(prev)
+            tail = body[-1] if body else prev.head_block
+            if tail is not None and tail.isValid():
+                return tail
+        seg = msg.get("seg_anchor")
+        if seg is None and msg.get("seg_pending"):
+            seg = msg["seg_anchor"] = self.view.document().lastBlock()
+        if seg is not None and seg.isValid() and seg.position() >= head.position():
+            return seg
+        return head
+
+    def _remember_reason_fold(self, fold) -> None:
+        """记下这条消息最后一张思考卡：同一条消息再来一段思考时接在它后面。"""
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is not None and msg.get("role") == "assistant":
+            msg["reason_fold"] = fold
+
+    def _mark_segment_boundary(self) -> None:
+        """名字卡答完：后面来的正文另起一段，思考卡才有地方落在它自己那条回复之上。"""
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is not None and msg.get("role") == "assistant":
+            msg["seg_pending"] = True
+            msg["seg_offset"] = len(self._answer_shown)
+
+    def _take_segment_anchor(self) -> bool:
+        """这一段正文的第一块要来了：记下它前面那块（思考卡插这两块中间），并要求另起一段。"""
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is None or not msg.get("seg_pending"):
+            return False
+        msg["seg_pending"] = False
+        if msg.get("seg_anchor") is None:
+            msg["seg_anchor"] = self.view.document().lastBlock()
+        return True
+
+    def _open_paragraph(self) -> None:
+        """卡抬头后面接正文：另起一段（`_insert_inline` 认这个记号）。
+
+        `_replay_fold` 把卡插在文末，光标随即停在卡抬头那一行里；正文直接接上去就成了
+        卡标题的后半句（`▸ src/app/main.pyrAY，你好…`），点进去也是那张卡。
+        """
+        self._para_break = True
+
+    def _paint_assistant_cuts(self, item, text: str) -> bool:
+        """本场那条消息里有卡片：按记下的字数切成几段，段间把卡摆回去。"""
+        cuts = [
+            entry
+            for entry in (item.get("fold_cuts") or ())
+            if entry.get("kind") in _CUT_KINDS or entry.get("kind") == "line"
+        ]
+        if not cuts or not text.strip():
+            return False
+        cuts.sort(key=lambda entry: int(entry.get("chars") or 0))
+        before = len(self._msgs)
+        off = 0
+        after_card = False
+        for entry in cuts:
+            at_char = max(off, min(int(entry.get("chars") or 0), len(text)))
+            if at_char > off:
+                if after_card:
+                    self._open_paragraph()
+                self.append_chunk(text[off:at_char], replay=True)
+                self._pump_assistant(final=True)
+                self._flush_md()
+                off = at_char
+                after_card = False
+            pos = entry.pop("pos", None)
+            try:
+                self._replay_fold(entry)
+            finally:
+                if pos is not None:
+                    entry["pos"] = pos
+            after_card = True
+        if off < len(text):
+            if after_card:
+                self._open_paragraph()
+            self.append_chunk(text[off:], replay=True)
+        for msg in self._msgs[before:]:
+            msg["fold_cuts"] = list(cuts)
+        return True
+
     def _paint_history_item(self, item) -> None:
         """铺一条：工具行照名字+预览画成折叠行，思考段先落，其余按你我分两路。"""
         text = str(item.get("text") or "")
@@ -3225,7 +3530,7 @@ class ChatPanel(QtWidgets.QWidget):
             # 老行只有名字和 80 字预览（没有结果）时退回一行芯片。
             name = str(item.get("name") or "").strip()
             if name == "setup_beat":
-                # 引导的名字卡：历史里照卡片画（问题 + 答过的名字），不是一行工具芯片。
+                # 引导的名字卡：只有引擎真回过的帧才照卡片画（答过的名字 / 「以后再说」），其余退回工具芯片。
                 if self._paint_setup_receipt(item):
                     return
             if name:
@@ -3252,12 +3557,19 @@ class ChatPanel(QtWidgets.QWidget):
         reasoning = str(item.get("reasoning") or "").strip()
         # 有的供应商把整轮回答当思考存回来（见 `show_reasoning_block` 的实测记录）：
         # 与正文重复的就不画，否则回答底下会多出一段一样的内容。
-        if (
+        show_reason = bool(
             reasoning
             and self._show_reasoning
             and reasoning != text.strip()
             and (not text.strip() or text.strip() not in reasoning)
-        ):
+        )
+        bubble = (
+            str(item.get("role") or "") == "assistant"
+            and bool(text.strip())
+            and str(item.get("display_kind") or "") not in _NOTICE_LABELS
+            and str(item.get("display_kind") or "") != _DELEGATION_DISPLAY_KIND
+        )
+        if show_reason and not bubble:
             fold = self._folds.new("reasoning", _THOUGHT_DONE, open_=False)
             self._folds.append(fold, reasoning)
         if not text.strip():
@@ -3278,8 +3590,33 @@ class ChatPanel(QtWidgets.QWidget):
         if str(item.get("role") or "") == "user":
             self.append_user(text, row_id=row_id)
         else:
-            self.append_chunk(text, replay=True)
-            self.end_assistant()
+            prev = self._msgs[-1] if self._msgs else None
+            if self._onboarding_open and isinstance(prev, dict) and prev.get("role") == "assistant":
+                # 起名这一轮还没换人：这一行接着写进同一个气泡，不开第二个、也不落第二个抬头。
+                self._streaming = True
+                self._stream_msg = prev
+                self._bubble_has_text = True
+                if show_reason:
+                    fold = self._folds.new("reasoning", _THOUGHT_DONE, open_=False)
+                    self._note_fold(
+                        fold, "reasoning", chars=len(str(prev.get("text") or ""))
+                    )
+                    self._folds.append(fold, reasoning)
+                    self._remember_reason_fold(fold)
+                self.append_chunk(text, replay=True)
+                self.end_assistant()
+                self._onboarding_open = False
+            else:
+                if not self._paint_assistant_cuts(item, text):
+                    self.append_chunk(text, replay=True)
+                self.end_assistant()
+                if show_reason:
+                    head = self._head_slot()
+                    fold = self._folds.new(
+                        "reasoning", _THOUGHT_DONE, open_=False, after=self._reason_after(head)
+                    )
+                    self._folds.append(fold, reasoning)
+                    self._remember_reason_fold(fold)
             if (
                 row_id is not None
                 and self._msgs
@@ -3295,26 +3632,34 @@ class ChatPanel(QtWidgets.QWidget):
     def _paint_setup_receipt(self, item) -> bool:
         """历史里的名字卡：从工具结果里取回名字，画成和当场那张一样的卡（答过那行绿字）。
 
-        取不到名字（结果是空帧/出错）就返回 False，让调用方退回普通工具行。
+        只有引擎真回过的帧才画卡：`{"beat", "answer": {"name": …}}` 写名字；「用户没答名字」有
+        三种结束形状，都写「以后再说」——卡等到超时 / 只回了空答复（`{"beat", "timed_out": true}`）、
+        点了卡上的「以后再说」（空答复走 `onboarding.skip`，工具结果 `{"skipped_all": true, …}`）、
+        模型用 `setup_beat(skip=true)` 记下的（`{"recorded": "name", "skipped": true}`）。
+        `content` 缺失 / 解析不出 dict / 纯字符串结果 / 带 `error` 的拒绝帧返回 False，
+        让调用方退回普通工具行。
         """
         raw = item.get("content")
-        answer = ""
-        if isinstance(raw, str):
-            try:
-                parsed = json.loads(raw)
-            except (TypeError, ValueError):
-                parsed = None
-            if isinstance(parsed, dict):
-                got = parsed.get("answer")
-                if isinstance(got, dict):
-                    answer = str(got.get("name") or "").strip()
-        if not answer:
+        if not isinstance(raw, str):
             return False
-        fold = self._folds.new("setup_beat", "", open_=True)
-        head = fold.head_block
-        if head is not None and head.isValid():
-            head.setVisible(False)
-        self._folds.attach_widget(fold, receipt_item("我该怎么称呼你？", answer, parent=self.view.viewport()))
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(parsed, dict) or "error" in parsed:
+            return False
+        got = parsed.get("answer")
+        answer = str(got.get("name") or "").strip() if isinstance(got, dict) else ""
+        unanswered = parsed.get("timed_out") or parsed.get("skipped_all") or parsed.get("skipped")
+        if not answer and not unanswered:
+            return False
+        fold = self._mount_setup_receipt(answer)
+        slot = fold.slot
+        logger.info(
+            "[卡] setup_beat 空位高=%.0f 正文宽=%d",
+            float(slot.blockFormat().lineHeight()) if slot is not None and slot.isValid() else -1.0,
+            int(self.view.document().pageSize().width()),
+        )
         return True
 
     def _take_stamp(self) -> float:
@@ -3479,6 +3824,7 @@ class ChatPanel(QtWidgets.QWidget):
 
     def append_user(self, message: str, attachments=(), row_id: int | None = None) -> None:
         self._last_error_key = ""
+        self._reason_turn = ""
         message, refs = split_attachment_refs(message)
         items = [*refs, *attachments]
         start = self.view.document().characterCount() - 1
@@ -3735,13 +4081,44 @@ class ChatPanel(QtWidgets.QWidget):
         cursor.insertImage(image)
 
     def begin_assistant(self) -> None:
-        self._end_reasoning_group()
+        # 抬头先落、再收思考段：思考卡要挂在抬头下面（顺序反过来就成「已思考在 Noesia 上面」）。
+        # 也不能先收思考段——`_end_reasoning_group` 会回头调 `_ensure_head`，那时还没有这条消息，
+        # 递归进来再建一次抬头，屏上就出现两个「Noesia」。
         self._flush_md()
         start = self.view.document().characterCount() - 1
-        self._insert_html("<span style='color:#d9b8cd;font-size:11px;'><b>Noesia</b></span><br>")
+        self._insert_html(_HEAD_MARKUP)
         self._begin_message("assistant", start, "", None)
         self._streaming = True
         self._bubble_has_text = False
+        self._end_reasoning_group()
+
+    def _ensure_head(self):
+        """这一轮的抬头块：还没建就先建出来，卡和正文只往后追加。
+
+        思考/卡比正文先到是常事（不流式供应商、重铺时卡排在行前）。以前的做法是让卡先落在
+        文末、等正文到了再把抬头插到卡前面——那要求「记下来的位置」一直有效，中途清屏或重铺
+        就落到清空的文档上（`setPosition ... out of range`），卡也就跟着丢了。抬头先建，
+        后面全是追加，跟正常聊天同一条路。
+        """
+        msg = self._msgs[-1] if self._msgs else None
+        if msg is not None and msg.get("role") == "assistant":
+            return self._head_slot()
+        if self._streaming or self._bubble_has_text or self._answer_shown.strip():
+            # 这一轮的字已经出门了：不再补抬头，卡落文末就行（不会插到正文上面去）。
+            return None
+        self.begin_assistant()
+        return self._head_slot()
+
+    def _new_reason_fold(self, label: str, *, open_: bool):
+        """思考卡落地：先保证抬头在，再一律接在文末。
+
+        抬头先建，后面来的正文自然落在卡下面；正文已经写完、卡后到的，卡就落在正文下面。
+        两条路都是「按到达顺序追加」，没有会失效的位置可记，也就不需要回头插。
+        """
+        self._ensure_head()
+        fold = self._folds.new("reasoning", label, open_=open_)
+        self._fit_fold_gap(fold)
+        return fold
 
     FLUSH_SLICE_MS = 40
 
@@ -3753,6 +4130,7 @@ class ChatPanel(QtWidgets.QWidget):
         改窗口、换宽度，整段回答就从屏幕上消失（数据还在 `_msgs` 里，重开又好了）。
         """
         if self._interrupted and not replay:
+            logger.info("按停后丢字 %d 字（interrupted）", len(chunk))
             return
         if not self._streaming:
             self.begin_assistant()
@@ -3785,6 +4163,37 @@ class ChatPanel(QtWidgets.QWidget):
         pending, self._review_pending = self._review_pending, []
         for text in pending:
             self.append_review_summary(text)
+        self._ensure_reason_fold()
+
+    def _ensure_reason_fold(self) -> None:
+        """回答落定后这一轮的「已思考」必须还在：卡被清屏/重铺/截尾弄没了就照原样补一张。
+
+        `_reason_text` 是这一轮已经露过脸的思考，正文没把它盖掉就说明它该有一张卡。
+        正常那一轮卡在（`flush_reasoning` 建的），这里什么都不动；只有在卡的记录真没了
+        （引导那一轮清屏/重铺最容易撞上）时把卡补回去，正文一个字都不重画。
+        """
+        if self._replaying_fold or not self._show_reasoning:
+            return
+        text = (self._reason_text or self._reason_turn or "").strip()
+        if not text:
+            return
+        answer = (self._answer_shown or "").strip()
+        if answer and (text == answer or answer in text):
+            self._reason_turn = ""
+            return
+        exists = next((fold for fold in self._folds.all() if fold.kind == "reasoning"), None)
+        if exists is not None:
+            head = exists.head_block
+            if head is not None and head.isValid() and not head.isVisible():
+                self._folds.set_open(exists, False)
+                self._folds.relayout()
+            self._reason_turn = ""
+            return
+        fold = self._new_reason_fold(_THOUGHT_DONE, open_=False)
+        self._folds.append(fold, text)
+        self._note_fold(fold, "reasoning", pos="after_head")
+        self._remember_reason_fold(fold)
+        self._reason_turn = ""
 
     def set_media_roots(self, roots) -> None:
         """相对路径（模型常写 `MEDIA:data/workspace/x.png`）从哪些目录开始找。"""
@@ -3826,6 +4235,7 @@ class ChatPanel(QtWidgets.QWidget):
             data
             and not hold_partial
             and not media_links.might_be_media(data)
+            and not preview_directive.might_be_preview(data)
             and not markdown_render.is_structural(data)
         ):
             self._insert_inline(markdown_render.inline(data))
@@ -3835,6 +4245,13 @@ class ChatPanel(QtWidgets.QWidget):
     def _emit_line(self, line: str) -> None:
         if self._details_depth:
             self._md_feed(line)
+            return
+        rest, path = preview_directive.split_line(line)
+        if path is not None:
+            if rest:
+                self._md_feed(rest)
+            self._flush_md()
+            self._insert_preview(path)
             return
         rest, path = media_links.split_media_line(line)
         if path is None:
@@ -3923,6 +4340,7 @@ class ChatPanel(QtWidgets.QWidget):
         if not text.strip():
             return
         self._bubble_has_text = True
+        self._take_segment_anchor()
         for kind, language, body in markdown_render.split_fences(text):
             if kind == "code":
                 self._insert_code_block(body, language)
@@ -4661,10 +5079,19 @@ class ChatPanel(QtWidgets.QWidget):
         """行内片段：接在当前段里，不另起一段（普通句子不该每行一个大间距）。"""
         if not markup:
             return
-        self._bubble_has_text = True
         cursor = QtGui.QTextCursor(self.view.document())
         cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
-        if self._para_break or self._folds.owns(cursor.position()) or self._is_code_block(cursor.block()):
+        forced = self._take_segment_anchor()
+        head = (self._stream_msg or {}).get("head_block")
+        fresh_head = head is not None and not self._bubble_has_text and cursor.block() == head
+        self._bubble_has_text = True
+        if (
+            forced
+            or self._para_break
+            or self._folds.owns(cursor.position())
+            or self._is_code_block(cursor.block())
+            or fresh_head
+        ):
             cursor.insertBlock()
             cursor.setCharFormat(QtGui.QTextCharFormat())
             cursor.setBlockFormat(_plain_block_format())
@@ -4691,6 +5118,35 @@ class ChatPanel(QtWidgets.QWidget):
         self._bubble_has_text = True
         self._insert_html(media_links.media_link_html(raw_path, self._media_roots) + "<br>")
 
+    def _preview_target(self, raw_path: str) -> tuple[Path | None, str]:
+        name = Path(raw_path).name
+        if Path(raw_path).suffix.lower() not in (".html", ".htm"):
+            return None, f"预览不支持该类型：{name}"
+        target = media_links.resolve(raw_path, self._media_roots).resolve()
+        from paths import repo_root
+
+        root = repo_root()
+        try:
+            inside = os.path.commonpath([str(root), str(target)]) == str(root)
+        except ValueError:
+            inside = False
+        if not inside:
+            return None, "预览被拒绝：路径不在项目内"
+        if not target.is_file():
+            return None, f"预览文件不存在：{name}"
+        return target, ""
+
+    def _insert_preview(self, raw_path: str) -> None:
+        """`::preview{file="…"}` 落成一张可点的预览卡：只认项目里的 html/htm。"""
+        target, reason = self._preview_target(raw_path)
+        if target is None:
+            self._insert_html(_preview_hint(reason))
+            return
+        self._bubble_has_text = True
+        href = html.escape(f"#preview:{quote(str(target))}", quote=True)
+        label = html.escape(f"预览 · {target.name} · 点击打开")
+        self._insert_html(f'<a href="{href}" style="color:#9ad0ff;text-decoration:none;">{label}</a><br>')
+
     def _on_anchor(self, url: QtCore.QUrl) -> None:
         """文档里的链接：折叠段的抬头（`#fold:N`）就地开合，表情点回去取消，其余是附件。"""
         target = url.fragment()
@@ -4709,7 +5165,32 @@ class ChatPanel(QtWidgets.QWidget):
         if target.startswith("attach:") and target[7:].isdigit():
             self._retry_attachment(int(target[7:]))
             return
+        if target.startswith("preview:"):
+            self._open_preview(unquote(target[8:]))
+            return
         self._open_media(url)
+
+    def _open_preview(self, path: str) -> None:
+        """点预览卡：开一扇窗把这份 HTML 渲染出来（QtWebEngine 只在真点开时才导入）。"""
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+
+        target, reason = self._preview_target(path)
+        if target is None:
+            self.show_error(reason)
+            return
+        window = QtWidgets.QDialog(self)
+        window.setWindowTitle(target.name)
+        window.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        window.resize(980, 760)
+        box = QtWidgets.QVBoxLayout(window)
+        box.setContentsMargins(0, 0, 0, 0)
+        view = QWebEngineView(window)
+        box.addWidget(view)
+        view.setUrl(QtCore.QUrl.fromLocalFile(str(target)))
+        window.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def _double_click_reaction(self, pos: QtCore.QPoint) -> bool:
         """双击一条回答就加那颗心；你发的话不接这个手势，压在链接或按钮上也不抢。"""
@@ -4860,10 +5341,18 @@ class ChatPanel(QtWidgets.QWidget):
         if not questions:
             return
         self._end_reasoning_group()
-        fold = self._folds.new("clarify", "", open_=True)
-        head = fold.head_block
-        if head is not None and head.isValid():
-            head.setVisible(False)
+        self._flush_before_card()
+        if self._clarify is not None:
+            # 旧卡还挂在消息流里：先把它的按钮按掉、信号断开，再让新卡接管 state。
+            # 不然用户点到旧卡，qindex 会被解析到新卡的题上，答案记错地方。
+            old_card = self._clarify["card"]
+            self._settle_clarify("已被新的提问替换")
+            for signal in (old_card.picked, old_card.custom, old_card.skipped):
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+        fold = self._folds.new("clarify", "待确认", open_=True)
         card = ClarifyCard(questions, self.view.viewport())
         card.wheel_target = self.view
         card.picked.connect(self._on_card_pick)
@@ -4881,33 +5370,64 @@ class ChatPanel(QtWidgets.QWidget):
         self._settle_insert()
         self.view._queue_sync()
 
+    def _log_live_setup(self, fold) -> None:
+        """不重开程序那条路（live 插卡）一行几何都没有，坏了只能靠重开复现——补一条。"""
+        slot = fold.slot
+        logger.info(
+            "[卡] setup_beat live 空位高=%.0f 正文宽=%d 可见=%s 折叠=%s",
+            float(slot.blockFormat().lineHeight()) if slot is not None and slot.isValid() else -1.0,
+            int(self.view.document().pageSize().width()),
+            self.isVisible(),
+            fold.open,
+        )
+
+    def _flush_before_card(self, *, final: bool = True) -> None:
+        """卡/工具行/灰字行落到文末之前，先把攒着的正文落下去。
+
+        正文在 40ms 缓冲里（_assistant_pending / _md_block / _details_lines）等定时器；
+        卡帧紧跟正文帧到，先插卡的话正文就落到卡下面（首启屏实测：问候在「起名」下面）。
+        `final=False` 给不是轮次边界的插入点（思考块、错误行）：半截构造继续压着往后走。
+        """
+        if self._replaying_fold or not self._streaming:
+            return
+        if not (self._assistant_pending or self._md_block or self._details_lines):
+            return
+        self._pump_assistant(final=final)
+        if not final and (self._md_fence or self._md_math or self._details_depth):
+            return
+        self._flush_md()
+        self._flush_details()
+
     def show_setup_beat(self, payload: dict, on_answer) -> None:
         """引导的名字卡：跟着 `clarify` 的做法摆进消息流里（不是弹出窗），答完那行绿字留在原处。
 
         `on_answer(name)` 交回给窗口发回帧；空名字 = 这张卡跳过。
         """
-        question = str(payload.get("question") or "我该怎么称呼你？")
+        question = str(payload.get("question") or _SETUP_QUESTION)
         card_data = payload.get("card") if isinstance(payload, dict) else None
         suggested = str(card_data.get("suggested") or "").strip() if isinstance(card_data, dict) else ""
         self._end_reasoning_group()
-        fold = self._folds.new("setup_beat", "", open_=True)
-        head = fold.head_block
-        if head is not None and head.isValid():
-            head.setVisible(False)
+        self._flush_before_card()
+        fold = self._folds.new("setup_beat", "起名", open_=True)
         card = SetupNameCard(question, suggested, parent=self.view.viewport())
         card.wheel_target = self.view
 
         def picked(name: str) -> None:
             card.settle(name)
+            self._note_fold(fold, "setup_beat", answer=name)
             self._setup_card = None
+            self._mark_segment_boundary()
             self._folds.relayout()
+            self._log_live_setup(fold)
             self._settle_insert()
             self.view._queue_sync()
             on_answer(name)
 
         card.named.connect(picked)
         self._folds.attach_widget(fold, card)
+        self._note_fold(fold, "setup_beat")
         self._setup_card = card
+        self._log_live_setup(fold)
         # 光标直接给卡里那一行（`_card_keeps_focus` 保证它不被抢回底部输入框）。
         QtCore.QTimer.singleShot(0, card.focus_field)
         self._settle_insert()
@@ -4923,10 +5443,8 @@ class ChatPanel(QtWidgets.QWidget):
         if request_id and request_id in self._approval_cards:
             return
         self._end_reasoning_group()
-        fold = self._folds.new("approval", "", open_=True)
-        head = fold.head_block
-        if head is not None and head.isValid():
-            head.setVisible(False)
+        self._flush_before_card()
+        fold = self._folds.new("approval", "待审批", open_=True)
         card = ApprovalCard(payload, parent=self.view.viewport())
         card.wheel_target = self.view
 
@@ -5005,7 +5523,7 @@ class ChatPanel(QtWidgets.QWidget):
 
     def _answer_clarify(self, qindex: int, answer: str) -> None:
         state = self._clarify
-        if state is None:
+        if state is None or not 0 <= qindex < len(state["questions"]):
             return
         question = state["questions"][qindex]
         qid = str(question.get("qid") or "")
@@ -5129,6 +5647,7 @@ class ChatPanel(QtWidgets.QWidget):
         if self._tool_progress == "off":
             return
         self._end_reasoning_group()
+        self._flush_before_card()
 
         is_file_edit = is_file_edit_tool(tool_name)
 
@@ -5937,11 +6456,12 @@ class ChatPanel(QtWidgets.QWidget):
         if not text.strip() or not self._show_reasoning:
             return
         if self._reason_fold is None:
-            self._reason_fold = self._folds.new("reasoning", _THINKING_LABEL, open_=True)
-            self._fit_fold_gap(self._reason_fold)
+            self._reason_fold = self._new_reason_fold(_THINKING_LABEL, open_=True)
+            self._note_fold(self._reason_fold, "reasoning", pos="after_head")
+            self._remember_reason_fold(self._reason_fold)
         self._reason_text += text.strip()
+        self._reason_turn += text.strip()
         self._folds.append(self._reason_fold, text.strip())
-        self._note_fold(self._reason_fold, "reasoning")
         self._note_fold_body(self._reason_fold, text.strip())
         self._settle_insert()
 
@@ -5972,13 +6492,16 @@ class ChatPanel(QtWidgets.QWidget):
             if not extra:
                 return
             text = extra
+        self._flush_md()
+        self._flush_before_card(final=False)
         if self._bubble_has_text:
             # 回答已经落地，这一帧却是一段没见过的思考：折成「已思考」贴进流里——
             # 整段消灭等于这一轮的思考一次都没露过脸。
-            fold = self._folds.new("reasoning", _THOUGHT_DONE, open_=False)
+            fold = self._new_reason_fold(_THOUGHT_DONE, open_=False)
             self._folds.append(fold, text.strip())
-            self._note_fold(fold, "reasoning")
+            self._note_fold(fold, "reasoning", pos="after_head")
             self._note_fold_body(fold, text.strip())
+            self._remember_reason_fold(fold)
             self._settle_insert()
             return
         self._reasoning_pending += text
@@ -6001,6 +6524,7 @@ class ChatPanel(QtWidgets.QWidget):
 
     def show_error(self, message: str) -> None:
         self._end_reasoning_group()
+        self._flush_before_card(final=False)
         if not self._streaming:
             self._flush_timer.stop()
             self._assistant_pending = ""
@@ -6294,12 +6818,16 @@ class ChatPanel(QtWidgets.QWidget):
         mark = block.userData()
         return isinstance(mark, _CodeMark) and mark.fence_id == job.anchor
 
-    def _insert_html(self, markup: str) -> None:
+    def _insert_html(self, markup: str, at: int | None = None) -> None:
         if not markup.strip():
             return
         document = self.view.document()
         cursor = QtGui.QTextCursor(document)
-        cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
+        if at is None:
+            cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
+        else:
+            # 往前插（思考卡已经占着文末时的抬头）：在那一格前面断开一段。
+            cursor.setPosition(at)
         heading = _HEADING_RE.match(markup)
         if heading:
             self._insert_heading(cursor, int(heading.group(1)), heading.group(2))
@@ -6940,6 +7468,7 @@ class ChatPanel(QtWidgets.QWidget):
         再拦着，这一整轮回答会被原地吞掉——气泡停在用户那句，「思考中…」转完就没有下文，
         要等到下一轮才恢复（重连之后就是这样）。
         """
+        self._answer_shown = ""
         self._interrupted = False
 
     def settle_turn(self) -> None:
@@ -7295,6 +7824,49 @@ class ChatPanel(QtWidgets.QWidget):
             event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier
         )
 
+    def _attach_long_paste(self, text: str) -> None:
+        """长文本落成 .txt 走附件：几千字塞进输入框既看不清也发不利索。"""
+        folder = Path(tempfile.gettempdir()) / "noesia-longpaste"
+        folder.mkdir(parents=True, exist_ok=True)
+        self._paste_seq += 1
+        stripped = text.strip()
+        brief = stripped.splitlines()[0][:20] if stripped else "长文本"
+        name = f"{self._paste_seq}-{brief}.txt"
+        path = folder / name
+        path.write_text(text, encoding="utf-8")
+        self._push_attachment({"kind": "file", "name": name, "path": str(path)})
+        self.show_notice("paste", "长文本已转为附件")
+
+    def _paste_into_input(self, mime: QtCore.QMimeData | None) -> bool:
+        """粘贴的统一入口：图/文件成附件、长文本成 .txt、短文本交回给输入框自己插。"""
+        if mime is None:
+            return False
+        if mime.hasUrls():
+            return self._attach_from_clipboard()
+        if not mime.hasText():
+            return False
+        text = mime.text()
+        if not text.strip():
+            return False
+        if len(text) > _PASTE_AS_FILE_CHARS:
+            self._attach_long_paste(text)
+            return True
+        return False
+
+    def _paste_from_chrome(self, event) -> bool:
+        """正文上的 Ctrl+V：焦点不在任何输入控件里时，把剪贴板当输入框的粘贴处理。"""
+        focus = QtWidgets.QApplication.focusWidget()
+        if isinstance(focus, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit)):
+            return False
+        mime = QtWidgets.QApplication.clipboard().mimeData()
+        if self._paste_into_input(mime):
+            return True
+        text = mime.text() if mime is not None and mime.hasText() else ""
+        if not text.strip():
+            return False
+        self.set_input_text(text)
+        return True
+
     def _attach_from_clipboard(self) -> bool:
         """剪贴板里是图/文件就接成附件；是文字就交回去正常粘贴。"""
         clipboard = QtWidgets.QApplication.clipboard()
@@ -7369,6 +7941,25 @@ class ChatPanel(QtWidgets.QWidget):
             else QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
+    def set_input_text(self, text: str) -> None:
+        """整段换掉输入框里的字，光标落到末尾；不动剪贴板。"""
+        self.input.setPlainText(text or "")
+        self.input.moveCursor(QtGui.QTextCursor.MoveOperation.End)
+        self._fit_input_height()
+        self._sync_send_button()
+
+    def restore_draft(self, text: str) -> None:
+        """断线回来把没发出去的字接回输入框：框里已经打了新字就旧句在前，谁都不丢。"""
+        text = (text or "").strip()
+        if not text:
+            return
+        current = self.input.toPlainText()
+        if not current.strip():
+            self.set_input_text(text)
+            return
+        self.set_input_text(f"{text}\n{current}")
+        self.show_notice("draft", "上一句没发出去，已接回输入框")
+
     def _stop_allowed(self) -> bool:
         """按停得是一次独立的动作：双击把第二下带进来、长按回车的重复键都不算。
 
@@ -7395,6 +7986,10 @@ class ChatPanel(QtWidgets.QWidget):
         if not message and not attachments:
             return
         self.input.clear()
+        sid = self.current_session()
+        if sid:
+            self._drafts.pop(sid, None)
+        self.show_notice("draft", "")
         self._sync_send_button()
         self._clear_attachments()
         self._submitted_at = time.monotonic()
@@ -8716,15 +9311,36 @@ class ChatPanel(QtWidgets.QWidget):
             self._window.drop_from_row(int(msg["row_id"]))
         self._destroy_msg_bars(msg)
         self._destroy_elements()
+        gone: list[dict] = []
         for index, item in enumerate(self._msgs):
             if item is msg:
+                gone = self._msgs[index:]
                 self._msgs = self._msgs[:index]
                 break
+        # `drop_from_row` 只认行号（`history_window.py:130`）：本场新发、还没落库的那几条
+        # （`row_id` 为空）它不动。被截掉那几轮若已经并进窗口尾巴，留着就成了错位——屏上行
+        # 比窗口少，重铺按位置回写会改到别人的行。按被删那几条的正文从尾巴上一条条摘掉。
+        pruned = 0
+        for item in reversed(gone):
+            if not self._window.items:
+                break
+            tail = self._window.items[-1]
+            if isinstance(tail.get("row_id"), int):
+                break
+            if (
+                tail.get("role") != item.get("role")
+                or str(tail.get("text") or "").strip() != str(item.get("text") or "").strip()
+            ):
+                break
+            self._window.items.pop()
+            pruned += 1
         # 屏上的历史行少了：窗口里补页的坐标跟着退回来，被抹掉那几轮的单子（工具行、灰字）
         # 也一起作废——重铺时它们不该再出现。
         self._window_painted = sum(1 for item in self._msgs if item.get("hist"))
-        # 屏上少了几条，开窗那拍的「跳过几条」跟着夹回来（截断前记的数可能已经超过现在的屏上行数）。
-        self._live_skip = min(int(self._live_skip or 0), len(self._live_rows()))
+        # 屏上少了几条，开窗那拍的「跳过几条」跟着退回来（截断前记的数可能已经超过现在的屏上行数）。
+        self._live_skip = min(
+            max(0, int(self._live_skip or 0) - pruned), len(self._live_rows())
+        )
         cut = self._plan_mark()
         kept = [entry for entry in self._fold_log if int(entry.get("at") or 0) <= cut]
         if len(kept) != len(self._fold_log):
@@ -9397,6 +10013,9 @@ class ChatPanel(QtWidgets.QWidget):
         if obj is self.view:
             kind = event.type()
             if kind is QtCore.QEvent.Type.KeyPress:
+                if self._is_paste_key(event) and self._paste_from_chrome(event):
+                    event.accept()
+                    return True
                 if event.key() in _SCROLL_KEYS:
                     self._user_scroll_now()
                 return super().eventFilter(obj, event)
@@ -9433,13 +10052,7 @@ class ChatPanel(QtWidgets.QWidget):
                     return True
                 if self._is_paste_key(event):
                     mime = QtWidgets.QApplication.clipboard().mimeData()
-                    plain_text = bool(
-                        mime is not None
-                        and not mime.hasUrls()
-                        and mime.hasText()
-                        and mime.text().strip()
-                    )
-                    if not plain_text and self._attach_from_clipboard():
+                    if self._paste_into_input(mime):
                         event.accept()
                         return True
             elif kind in (

@@ -1001,7 +1001,7 @@ class GatewayBusySessionMixin:
     _PLAIN_COMMANDS = (
         "status", "context", "restart", "approve", "deny", "pause", "discard", "agents", "bg", "btw",
         "kanban", "subgoal", "heartbeat", "busy", "yolo", "verbose", "footer", "help",
-        "commands", "profile", "update", "version", "autoprune",
+        "commands", "profile", "version", "autoprune",
     )
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (
@@ -1013,12 +1013,15 @@ class GatewayBusySessionMixin:
     )
 
     def _command_handler_table(self, names) -> dict[str, Any]:
-        return {
-            name: getattr(
-                self, self._COMMAND_HANDLER_ALIASES.get(name, f"_handle_{name.replace('-', '_')}_command"),
-            )
-            for name in names
-        }
+        table: dict[str, Any] = {}
+        for name in names:
+            attr = self._COMMAND_HANDLER_ALIASES.get(name, f"_handle_{name.replace('-', '_')}_command")
+            handler = getattr(self, attr, None)
+            if handler is not None:
+                table[name] = handler
+            else:
+                logger.warning("no handler for /%s — skipped", name)
+        return table
 
     def _gateway_plain_command_handlers(self):
         """Return ordinary slash handlers shared by idle and busy dispatch."""

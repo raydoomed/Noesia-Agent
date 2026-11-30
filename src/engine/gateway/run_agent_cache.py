@@ -426,7 +426,6 @@ class GatewayAgentCacheMixin:
         state = self._peek_session_state(session_key)
         if state is not None:
             state.persistent.approvals = None
-            state.persistent.update_prompt_pending = False
         for mod, attr, what in (
             ("tools.slash_confirm", "clear", "slash-confirm"), ("tools.approval", "clear_session", "approval"),
         ):

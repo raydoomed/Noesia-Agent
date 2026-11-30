@@ -888,7 +888,7 @@ class PluginContext:
         rtl: bool = False, surface: str = "core",
     ) -> PluginRegistration:
         """Register a language-pack layer for ``lang`` (``pl``, ``pt-br``): ``source`` is a YAML file path or
-        a nested/flat mapping of ``dotted.key: text``. ``surface`` is ``core`` (Python ``t()``), ``tui`` or
+        a nested/flat mapping of ``dotted.key: text``. ``surface`` is ``core`` (Python ``t()``) or
         ``desktop`` (served to the renderers over ``i18n.catalog``). Partial catalogs are fine; the last
         registration wins key by key. Resets the i18n caches; never changes ``display.language``. Raises
         ``ValueError`` for a malformed id/surface/file and ``FileNotFoundError`` for a missing path."""
@@ -911,9 +911,10 @@ class PluginContext:
     def register_locale_dir(
         self, path: str | Path, *, metadata: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> list[PluginRegistration]:
-        """Register every ``<lang>[.tui|.desktop].yaml`` under ``path`` (a pack's ``locales/`` dir). The
+        """Register every ``<lang>[.desktop].yaml`` under ``path`` (a pack's ``locales/`` dir). The
         loader calls this for plugins declaring ``provides_locales``; ``metadata`` maps ids to
-        ``{endonym, rtl}``. A broken file is skipped with a warning so one typo never disables the pack."""
+        ``{endonym, rtl}``. A broken file, or one with an unknown surface suffix, is skipped with a
+        warning so one typo never disables the pack."""
         from agent.i18n_layers import scan_locale_dir
         handles: list[PluginRegistration] = []
         for lang_id, surface, file in scan_locale_dir(Path(path)):

@@ -488,60 +488,10 @@ except FileNotFoundError:
     # import paths before the CLI's guards, so recover before any PM work.
     os.chdir(_root)
 
-
-def _legacy_post_swap_invocation(argv: list[str]) -> tuple[Path, list[str]] | None:
-    """Recognize the exact fresh-checkout command emitted by shipped updaters."""
-    if not argv or argv[0] != "update":
-        return None
-    try:
-        marker = argv.index("--post-swap", 1)
-    except ValueError:
-        return None
-    if marker + 2 != len(argv):
-        return None
-    return Path(argv[marker + 1]), argv[1:marker]
-
-
 # Everything below imports Noesia packages, so the root goes on sys.path first. A venv
 # editable-installed from a pre-PM tree maps only the top-level packages it knew then:
 # without this, ``pm`` is unimportable and the launch silently skips PM adoption.
 harden_import_path(str(_root))
-
-
-def _settle_interrupted_update() -> None:
-    """Put back the tree a killed ``noesia update`` left half-moved, before PM, launch preparation or
-    any Noesia package imports from it (``noesia_cli._early_recovery``; ``noesia_cli.main`` repeats the
-    call for entries that never reach this module). A killed ZIP swap can leave ``noesia_cli/`` itself
-    moved aside: the journal-driven restore then runs from that moved-aside copy, the code that wrote
-    the journal. Root files are never absent mid-swap (``update_cmd_zip._commit_staged_replacements``)."""
-    try:
-        from noesia_cli import _early_recovery as recovery
-    except ImportError:
-        moved_aside = _root / "noesia_cli.noesia-update-old" / "_early_recovery.py"
-        if not (_root / ".noesia-update-zip-swap").is_file() or not moved_aside.is_file():
-            return  # not a torn update: the imports below report the real damage
-        import types
-
-        # The moved-aside directory stands in as ``noesia_cli`` (its ``__init__`` not run), so the
-        # repair's own ``from noesia_cli import update_lock`` finds the custody code beside it:
-        # without that the restore refuses to repair unguarded. Dropped again unless it relaunches.
-        package = types.ModuleType("noesia_cli")
-        package.__path__ = [str(moved_aside.parent), str(_root / "noesia_cli")]
-        sys.modules["noesia_cli"] = package
-        try:
-            from noesia_cli import _early_recovery as recovery
-
-            if recovery.restore_interrupted_pull(_root):
-                recovery.relaunch_after_restore()
-        finally:
-            for name in [n for n in sys.modules if n == "noesia_cli" or n.startswith("noesia_cli.")]:
-                del sys.modules[name]
-        return
-    if recovery.restore_interrupted_pull(_root):
-        recovery.relaunch_after_restore()
-
-
-_settle_interrupted_update()
 
 
 def _pin_launcher_home() -> None:
@@ -557,16 +507,6 @@ def _pin_launcher_home() -> None:
 
 _pin_launcher_home()
 
-_legacy_post_swap = _legacy_post_swap_invocation(sys.argv[1:])
-if _legacy_post_swap is not None:
-    # This continuation exists precisely because the replacement tree may not
-    # run under the old release's dependency graph. Take it over before PM
-    # activation, launch preparation, or argparse imports any of that graph.
-    from noesia_cli.update_handoff import _continue_legacy_post_swap
-
-    _handoff_path, _argv_tail = _legacy_post_swap
-    raise SystemExit(_continue_legacy_post_swap(_handoff_path, argv_tail=_argv_tail))
-
 
 class RelaunchExit(SystemExit):
     """Exit carrying a relaunched child's status: that child already produced this run's output,
@@ -575,7 +515,6 @@ class RelaunchExit(SystemExit):
 
 
 from pm.environments import activate_dependencies, install_state_permission_message
-from noesia_cli._early_recovery import recover_if_needed
 
 from noesia_cli._parser import command_argv
 
@@ -606,10 +545,9 @@ if not _pm_repair:
         # usable Noesia plus a warning. Activation below is the real gate — a tree whose
         # dependencies cannot load still exits with the repair remedy.
         print(f"noesia: source-update completion failed: {exc}; "
-              "running with the previous dependencies — run `noesia update` to finish it",
+              "running with the previous dependencies — run `noesia pm repair` to finish it",
               file=sys.stderr)
     try:
-        recover_if_needed(_root)
         activate_dependencies(_root)
     except (RuntimeError, OSError) as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):

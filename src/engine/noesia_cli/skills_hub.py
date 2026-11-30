@@ -1048,7 +1048,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     Skills whose on-disk content no longer matches the hash recorded at install time have been edited
     locally; updating them would silently destroy the user's work (``do_install(force=True)``
     rmtree-replaces the directory). Those are skipped by default and only overwritten when ``force=True``.
-    Mirrors the user-modified protection bundled skills already get from ``noesia update`` (ported from
+    Mirrors the user-modified protection bundled skills already get from update (ported from
     paperclipai/paperclip#10978's explicit-merge-mode rule: destructive replacement must be an explicit
     caller choice, never a rerun default).
     """
@@ -1160,7 +1160,7 @@ def do_reset(name: str, restore: bool = False, console: Optional[Console] = None
 
 
 def do_list_modified(console: Optional[Console] = None, as_json: bool = False) -> None:
-    """List bundled skills the user has edited (which `noesia update` keeps)."""
+    """List bundled skills the user has edited (which skill sync keeps)."""
     from tools.skills_sync_bundled_ops import list_user_modified_bundled_skills
     c = console or _console
     modified = list_user_modified_bundled_skills()
@@ -1171,7 +1171,7 @@ def do_list_modified(console: Optional[Console] = None, as_json: bool = False) -
         c.print("[dim]No user-modified bundled skills — everything tracks upstream.[/]\n")
         return
     c.print(f"\n[bold]{len(modified)} user-modified bundled skill(s)[/] "
-            "[dim](kept as-is by `noesia update`):[/]")
+            "[dim](kept as-is by skill sync):[/]")
     for entry in modified:
         c.print(f"  [yellow]~[/] {entry['name']}")
     c.print()

@@ -129,15 +129,45 @@ def _parse_iso(value) -> datetime | None:
         return None
 
 
+_TZ_CACHE: dict | None = None
+
+
+def _config_timezone() -> str:
+    """配置里的时区（按 `config.yaml` 的 mtime 缓存；空串也缓存）。
+
+    面板每 8 秒刷一次、每行时间戳都问一次时区，每次现去解析 177KB 的 `config.yaml` 就是
+    53–117 ms 一次，整块界面跟着一顿一顿。
+    """
+    global _TZ_CACHE
+    try:
+        from app.env_keys import env_file
+
+        home = env_file().parent
+    except Exception:
+        return ""
+    config = home / "config.yaml"
+    try:
+        mtime = config.stat().st_mtime_ns if config.is_file() else None
+    except OSError:
+        mtime = None
+    cache = _TZ_CACHE
+    if cache is not None and cache.get("home") == str(home) and cache.get("mtime") == mtime:
+        return str(cache.get("name") or "")
+    name = ""
+    try:
+        from app.engine_config import read_engine_config
+
+        name = str((read_engine_config(home) or {}).get("timezone") or "").strip()
+    except Exception:
+        name = ""
+    _TZ_CACHE = {"home": str(home), "mtime": mtime, "name": name}
+    return name
+
+
 def _configured_timezone():
     name = str(os.environ.get("NOESIA_TIMEZONE") or "").strip()
     if not name:
-        try:
-            from app.engine_config import read_engine_config
-            from app.env_keys import env_file
-            name = str((read_engine_config(env_file().parent) or {}).get("timezone") or "").strip()
-        except Exception:
-            return None
+        name = _config_timezone()
     if not name:
         return None
     try:
@@ -565,6 +595,7 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
         self._records: dict[str, dict] = {}
         self._current = ""
         self._editing = ""
+        self._once_schedule = None  # 一次性任务回填时记住的原始排程：保存原样送回，不认框里的字
         self._firing: dict[str, tuple[float, float]] = {}  # job_id → (点下去的 monotonic, 墙钟)
         self._status_error_text = ""  # 详情区那句「上次失败：…」，好让它该消失时消失
         self._active_job = ""
@@ -852,7 +883,9 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
     # ── 引擎回包 ────────────────────────────────────────────────────────────
     def _on_result(self, tag: str, payload: dict) -> None:
         ok = bool(payload.get("ok"))
-        if tag == "cron.remove" and self._deleting:
+        removed = tag.partition(":")[2]
+        if tag.startswith("cron.remove") and self._deleting and removed in ("", self._deleting):
+            # 只解这一条的锁：A 还在删的时候 B 的回包进来，不许把 A 放开。
             self._deleting = ""
             self._apply_busy()
         if tag == "cron.list":
@@ -946,12 +979,14 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             self._status.setText(str(payload.get("message") or "操作失败"))
             self._status.setStyleSheet(self.NOTE_ERROR)
             return
-        if tag == "cron.remove":
+        if tag.startswith("cron.remove"):
             self._status.setText("定时任务已删除")
             self._status.setStyleSheet(self.NOTE_OK)
-            self._current = ""
-            self._pages.setCurrentIndex(0)
-            self._clear_detail()
+            if not removed or removed == self._current:
+                # 删的是别的任务（两条删除都发了）时别把当前这条的详情清掉。
+                self._current = ""
+                self._pages.setCurrentIndex(0)
+                self._clear_detail()
         elif tag in {"cron.pause", "cron.resume"}:
             self._status.setText("定时任务已暂停" if tag == "cron.pause" else "定时任务已恢复")
             self._status.setStyleSheet(self.NOTE_OK)
@@ -1278,6 +1313,8 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
 
     def _start_create(self) -> None:
         self._editing = ""
+        self._once_schedule = None
+        self._custom_edit.setReadOnly(False)
         self._editor_title.setText("新建定时任务")
         self._save_button.setText("创建定时任务")
         self._save_button.setEnabled(True)
@@ -1339,6 +1376,10 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
         kind = str(schedule.get("kind") or "")
         expr = str(schedule.get("expr") or "").strip()
         minutes = schedule.get("minutes")
+        once = kind == "once" or bool(schedule.get("run_at")) or (
+            isinstance(raw, str) and _parse_iso(raw) is not None)
+        self._once_schedule = raw if once else None
+        self._custom_edit.setReadOnly(once)
         self._freq_box.blockSignals(True)
         if kind == "cron" and expr:
             parts = expr.split()
@@ -1368,7 +1409,13 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
             self._custom_edit.setText("" if freq != "custom" else f"{minutes}m")
         else:
             self._freq_box.setCurrentIndex(max(0, self._freq_box.findData("custom")))
-            self._custom_edit.setText(str(record.get("schedule_display") or schedule.get("run_at") or ""))
+            run_at = schedule.get("run_at") or (raw if isinstance(raw, str) else "")
+            moment = _parse_iso(run_at) if once else None
+            shown = ""
+            if moment is not None:
+                local = _local(moment)
+                shown = f"{local.year}年{local.month}月{local.day}日 {local.hour:02d}:{local.minute:02d}"
+            self._custom_edit.setText(shown or str(record.get("schedule_display") or ""))
         self._freq_box.blockSignals(False)
         self._sync_schedule_widgets()
 
@@ -1392,7 +1439,9 @@ class CronDialog(QtWidgets.QDialog):  # type: ignore[misc]
 
     def _save(self) -> None:
         prompt = self._prompt_edit.toPlainText().strip()
-        schedule = self._schedule_text()
+        # 一次性任务的排程框只是给人看的（引擎原样回填的那句），保存要用记录里的原值：
+        # `once at …` 这类展示串进 `parse_schedule` 会被拒成 Invalid schedule。
+        schedule = self._once_schedule if self._once_schedule is not None else self._schedule_text()
         if not prompt:
             self._editor_note.setText("提示词为必填项。")
             self._editor_note.setStyleSheet(self.NOTE_ERROR)

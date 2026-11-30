@@ -395,6 +395,17 @@ def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     return {'reasoning_effort': effort, 'reasoning_effort_wire': wire, 'service_tier': tier, 'fast': fast}
 
 
+def pending_view_rows(db, session_id: str) -> list[dict]:
+    """排队行的 viewer 形态：库里那一列叫 `generation`，app 横幅读的是 `execution_generation`。"""
+    if db is None or not session_id:
+        return []
+    from noesia_state_runtime import list_session_admissions
+
+    return [{"status": row["status"], "admission_id": row["admission_id"],
+             "execution_generation": int(row["generation"] or 0)}
+            for row in list_session_admissions(db, session_id=session_id)]
+
+
 def local_session_info(authority, ref):
     live = authority.sessions[ref.session_id]
     agent = authority.agent(ref)
@@ -432,6 +443,7 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    info['pending'] = pending_view_rows(authority.db, ref.session_id)
     return info
 
 

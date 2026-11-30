@@ -1,6 +1,6 @@
-"""Bring back a ``noesia --tui -w`` worktree a resume needs (N8).
+"""Bring back a ``noesia chat -w`` worktree a resume needs (N8).
 
-Quitting a clean, idle ``--tui -w`` session removes its tree and branch, but the session's policy
+Quitting a clean, idle ``-w`` session removes its tree and branch, but the session's policy
 froze that cwd, and the owner refuses every turn in a missing directory (``workspace_unavailable``).
 So the launcher records each tree it creates in the profile's ``tui_worktrees.json``, and a resume
 whose session cwd is such a missing tree recreates it at the same path before attaching: from its
@@ -42,7 +42,7 @@ def _read() -> dict:
 
 
 def record_tui_worktree(wt_info: dict) -> None:
-    """Remember a tree the ``-w`` / ``--tui -w`` launcher created, or a classic ``/worktree new``
+    """Remember a tree the ``-w`` launcher created, or a classic ``/worktree new``
     moved its gateway session into. Never raises."""
     try:
         from noesia_cli.auth import _file_lock

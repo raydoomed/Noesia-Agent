@@ -121,7 +121,7 @@ def is_trusted_installer_pipe(finding: Finding, line: str) -> bool:
 
 
 # ── (1b) language-pack catalogs ─────────────────────────────────────────────────────────────
-# ``locales/<lang>[.tui|.desktop].yaml`` in a ``provides_locales`` plugin is user-facing UI text
+# ``locales/<lang>[.desktop].yaml`` in a ``provides_locales`` plugin is user-facing UI text
 # the loader reads as string leaves and shows to a human; nothing in it is executed or edits a
 # file, so the agent-config/noesia-config family steps down like any other prose (the bundled
 # ``en.yaml`` itself matches ``updating: "... AGENTS.md"``). Injection shapes and leaked keys

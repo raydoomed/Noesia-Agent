@@ -127,7 +127,7 @@ def mount_spa(application: FastAPI):
         async def no_frontend(full_path: str):
             # Desktop token handshake: the Electron shell boots by fetching `/` and reading
             # ``window.__NOESIA_SESSION_TOKEN__`` for /api/ws auth. When headless 404'd every
-            # path, a renderer whose spawn token no longer matched (e.g. after `noesia update`)
+            # path, a renderer whose spawn token no longer matched (e.g. after update)
             # white-screened. Serve a token-only page at the exact root, but ONLY when the auth
             # gate is off: on a gated serve the token must never be readable without auth.
             # See #94227, #95575.
@@ -157,8 +157,8 @@ def mount_spa(application: FastAPI):
 
         When the OAuth auth gate is active (``app.state.auth_required``), the legacy
         ``_SESSION_TOKEN`` is NOT injected — the SPA reads identity from ``/api/auth/me`` over
-        cookie auth; ``__NOESIA_AUTH_REQUIRED__`` tells it which scheme to use for /api/pty
-        and /api/ws (ticket vs token).
+        cookie auth; ``__NOESIA_AUTH_REQUIRED__`` tells it which scheme to use for /api/ws
+        (ticket vs token).
         """
         try:
             html = (WEB_DIST / "index.html").read_text(encoding="utf-8-sig")

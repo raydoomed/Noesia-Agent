@@ -10,7 +10,7 @@ __version__: str
 def __getattr__(name: str) -> str:
     """Old-updater compat: shipped updaters import ``__version__`` after the checkout swap.
 
-    tests/compat/old_updater_surface.json freezes that import. In-tree code resolves
+    That import is the whole contract. In-tree code resolves
     identity through noesia_cli.version_info.get_version_info(); this reads only the
     install stamp -- never git -- and keeps the pre-stamp placeholder when a checkout
     has no stamp.

@@ -48,8 +48,8 @@ def top_level_value_flag_sets() -> tuple[frozenset[str], frozenset[str]]:
     argparse surface — the drift that made ``noesia --reasoning high chat …`` misread ``high`` as
     the subcommand and forced eager plugin discovery.
 
-    Mirrors the ``update_cmd._holder_value_flags`` precedent, including the handwritten-snapshot fallback
-    for a broken parser import. Cached per process. See #93530.
+    Mirrors the since-removed updater's ``_holder_value_flags`` precedent, including the
+    handwritten-snapshot fallback for a broken parser import. Cached per process. See #93530.
     """
     try:
         parser = build_top_level_parser()[0]
@@ -91,13 +91,12 @@ _EPILOGUE = """
 Examples:
     noesia                        Start interactive chat
     noesia chat -q "Hello"        Single query mode
-    noesia --tui                  Launch the modern TUI (or set display.interface: tui)
-    noesia --cli                  Force the classic REPL (overrides display.interface: tui)
+    noesia --cli                  Force the classic REPL
     noesia -c                     Resume the most recent session
     noesia -c "my project"        Resume a session by name (latest in lineage)
     noesia --resume <session_id>  Resume a specific session by ID
     noesia --resume latest        Resume the most recent session (same as -c)
-    noesia --tui --resume latest --in ./dir   Resume ./dir's latest session in the TUI
+    noesia --resume latest --in ./dir   Resume ./dir's latest session
     noesia setup                  Run setup wizard
     noesia logout                 Clear stored authentication
     noesia auth add <provider>    Add a pooled credential
@@ -131,7 +130,6 @@ Examples:
     noesia logs --since 1h        Lines from the last hour
     noesia debug share             Upload debug report for support
     noesia console                Open the safe Noesia command console
-    noesia update                 Update to latest version
     noesia dashboard              Start web UI dashboard (port 9119)
     noesia dashboard --stop       Stop running dashboard processes
     noesia dashboard --status     List running dashboard processes
@@ -160,10 +158,11 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
     # `chat` subcommand; if neither -z nor a subcommand consumes them, they fall through as None.
     inherited(parser, "-m", "--model", default=None, help=(
         "Model override for this invocation (e.g. anthropic/claude-sonnet-4.6). "
-        "Applies to -z/--oneshot and --tui. Also settable via NOESIA_INFERENCE_MODEL env var."))
+        "Applies to -z/--oneshot and interactive chat. "
+        "Also settable via NOESIA_INFERENCE_MODEL env var."))
     inherited(parser, "--provider", default=None, help=(
         "Provider override for this invocation (e.g. openrouter, anthropic). "
-        "Applies to -z/--oneshot and --tui. The persistent provider lives in config.yaml "
+        "Applies to -z/--oneshot and interactive chat. The persistent provider lives in config.yaml "
         "under model.provider — use `noesia setup` or edit the file to change it."))
     inherited(parser, "--reasoning", default=None, metavar="LEVEL", help=(
         "Reasoning effort for this invocation: none, minimal, low, medium, "
@@ -171,7 +170,7 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         "config.yaml for this run only; the persistent level lives there "
         "(or per-model under agent.reasoning_overrides)."))
     add("-t", "--toolsets", default=None,
-        help="Comma-separated toolsets to enable for this invocation. Applies to -z/--oneshot and --tui.")
+        help="Comma-separated toolsets to enable for this invocation. Applies to -z/--oneshot and interactive chat.")
     add("--resume", "-r", metavar="SESSION", default=None, help=(
         "Resume a previous session by ID or title, or pass 'latest' for "
         "the most recent session (workspace-scoped, like -c with no name)"))
@@ -205,14 +204,8 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
               help="Skip auto-injection of AGENTS.md, SOUL.md, .cursorrules, memory, and preloaded skills")
     inherited(parser, "--safe-mode", action="store_true", default=False,
               help="Troubleshooting mode: disable ALL customizations — user config, AGENTS.md/memory injection, plugins, and MCP servers (implies --ignore-user-config and --ignore-rules)")
-    inherited(parser, "--tui", action="store_true", default=False,
-              help="Launch the modern TUI instead of the classic REPL")
-    inherited(parser, "--native", "--tui-native", dest="tui_native", action="store_true", default=False,
-              help="With --tui: use native terminal scrollback and disable mouse tracking")
     inherited(parser, "--cli", action="store_true", default=False,
-              help="Force the classic prompt_toolkit REPL (overrides display.interface=tui)")
-    inherited(parser, "--dev", dest="tui_dev", action="store_true", default=False,
-              help="With --tui: run TypeScript sources via tsx (skip dist build)")
+              help="Force the classic prompt_toolkit REPL (the only interactive interface)")
 
 
 def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
@@ -271,7 +264,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         help="Quiet mode for programmatic use: suppress banner, spinner, and tool previews. Only output the final response and session info.")
     add("--format", choices=["text", "stream-json"], default="text", dest="output_format", help=(
         "Output format for single-query mode (-q). 'text' prints the final response as plain text (default). "
-        "'stream-json' emits newline-delimited JSON events (JSONL), implies --quiet, and cannot be combined with --tui."))
+        "'stream-json' emits newline-delimited JSON events (JSONL) and implies --quiet."))
     add("--resume", "-r", metavar="SESSION_ID", default=SUPPRESS, help=(
         "Resume a previous session by ID (shown on exit), or 'latest' "
         "for the most recent session"))
@@ -316,14 +309,8 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
               help="Troubleshooting mode: disable ALL customizations — user config, AGENTS.md/memory injection, plugins, and MCP servers (implies --ignore-user-config and --ignore-rules). Use to isolate whether a problem comes from your setup or from Noesia itself.")
     add("--source", default=None,
         help="Session source tag for filtering (default: cli). Use 'tool' for third-party integrations that should not appear in user session lists.")
-    inherited(chat_parser, "--tui", action="store_true", default=SUPPRESS,
-              help="Launch the modern TUI instead of the classic REPL")
-    inherited(chat_parser, "--native", "--tui-native", dest="tui_native", action="store_true", default=SUPPRESS,
-              help="Use native terminal scrollback and disable mouse tracking")
     inherited(chat_parser, "--cli", action="store_true", default=SUPPRESS,
-              help="Force the classic prompt_toolkit REPL (overrides display.interface=tui)")
-    inherited(chat_parser, "--dev", dest="tui_dev", action="store_true", default=SUPPRESS,
-              help="With --tui: run TypeScript sources via tsx (skip dist build)")
+              help="Force the classic prompt_toolkit REPL (the only interactive interface)")
     return chat_parser
 
 

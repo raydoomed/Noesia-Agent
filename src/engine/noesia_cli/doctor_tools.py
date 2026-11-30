@@ -419,7 +419,7 @@ def _audit_one(npm_bin: str, npm_dir, label: str, audit_extra: list[str], manual
 
     Every row here audits a tree whose versions come from a COMMITTED lockfile
     (`npm ci` in `_run_npm_install_deterministic` reifies exactly that state on
-    every `noesia update`), so a local `npm audit fix` never persists — the next
+    every update), so a local `npm audit fix` never persists — the next
     update's deterministic install restores the pinned (vulnerable) versions and
     the finding reappears. The durable remedy in every case is a lockfile bump
     on main (update `package-lock.json` and ship it); the doctor therefore never
@@ -441,7 +441,7 @@ def _audit_one(npm_bin: str, npm_dir, label: str, audit_extra: list[str], manual
             check_ok(f"{label} deps", "(no known vulnerabilities)")
         elif critical > 0 or high > 0:
             remedy = ("fix is an upstream lockfile bump — a local manual fix does not persist"
-                      " (the next `noesia update` reinstalls from the committed lockfile)")
+                      " (the next rebuild reinstalls from the committed lockfile)")
             check_warn(f"{label} deps", f"({critical} critical, {high} high, {moderate} moderate — {remedy})")
             if workspace_scoped:
                 check_info("  ^ workspace audit includes runtime and build dependencies; if manual npm remediation "

@@ -261,13 +261,9 @@ class CLILoopsMixin:
         self._console_print(
             f"  {t('cli.display.status_bar_visible') if self._status_bar_visible else t('cli.display.status_bar_hidden')}")
 
-    def _cmd_update(self, cmd_original: str) -> bool:
-        # A truthy result means the process is relaunching — leave the REPL.
-        return not self._handle_update_command()
-
     def _cmd_version(self, cmd_original: str):
         from noesia_cli.main import _print_version_info
-        _print_version_info(check_updates=True)
+        _print_version_info()
 
     def _cmd_reload(self, cmd_original: str):
         from noesia_cli.config import reload_env

@@ -51,9 +51,14 @@ def _is_name_value(value: str) -> bool:
 
 
 def is_name_entry(entry: str) -> bool:
-    """整条都是名字行才算（正文里顺带一句的不算），改名字时用它把旧的那条挑出来。"""
+    """整条都是名字行才算（正文里顺带一句的不算），改名字时用它把旧的那条挑出来。
+
+    判据与 `profile_name` 同一套（长度上限、占位符都在内），外加「整条都是名字行」这一关——
+    只取 `profile_name != ""` 会把「Name: 「Ray」\n备注：别叫小名」这种带备注的条目也当成名字行，
+    改名字时整条删掉，备注跟着丢（tests/test_user_name.py 盯着这条）。
+    """
     found = NAME_LINE.match(entry)
-    return bool(found) and found.end() == len(entry) and _is_name_value(clean_name(found.group(1)))
+    return bool(found) and found.end() == len(entry) and profile_name(entry) != ""
 
 
 def profile_name(text: str) -> str:

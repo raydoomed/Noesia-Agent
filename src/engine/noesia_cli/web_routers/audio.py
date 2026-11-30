@@ -619,7 +619,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
         return
     await ws.accept()
 
-    # Profile via query param, like /api/pty and /api/console: the provider
+    # Profile via query param, like /api/console: the provider
     # chain + API keys must resolve from the requesting profile's config, not
     # the dashboard's own — at resolve time AND in the synthesis thread.
     profile = (ws.query_params.get("profile") or "").strip() or None

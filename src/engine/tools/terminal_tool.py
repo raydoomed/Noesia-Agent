@@ -52,7 +52,7 @@ from tools.terminal_tool_backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
     _record_unavailable_reason, terminal_backend_unavailable_reason,
 )
-# display_noesia_home imported lazily at call site (stale-module safety during noesia update)
+# display_noesia_home imported lazily at call site (stale-module safety during update)
 from tools.tool_backend_helpers import coerce_modal_mode
 
 

@@ -282,7 +282,7 @@ def default_downgrade_notice() -> Optional[str]:
             stamp.touch()
             os.utime(stamp, (now, now))
         return ("browser-harness is missing from Noesia's Python environment — using the built-in browser tools. "
-                "Run `noesia update` to re-sync it, or set `browser.backend: off` in config.yaml to silence this.")
+                "Run `noesia pm install` to re-sync it, or set `browser.backend: off` in config.yaml to silence this.")
     except Exception as e:  # pragma: no cover — a notice must never break startup
         logger.debug("browser-use downgrade notice failed: %s", e)
         return None
@@ -787,7 +787,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     cmd = _find_cli()
     if not cmd:
         return tool_error("browser-harness is missing from Noesia's Python environment. "
-                          "Run `noesia update` to re-sync it.")
+                          "Run `noesia pm install` to re-sync it.")
 
     env = _base_subprocess_env()
     if session:

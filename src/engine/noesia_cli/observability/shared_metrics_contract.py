@@ -366,9 +366,9 @@ PROCESS_EXIT_MARK = PROCESS_EXIT_METRIC = "noesia.process.exit"
 UPDATE_KINDS = frozenset({"cli", "desktop"})
 UPDATE_OUTCOMES = frozenset({"failed", "noop", "refused", "success"})
 # ``partial``: committed, but interrupted after the commit point or the user's changes stay parked
-# (only `noesia update` receipts; the Desktop RPC keeps UPDATE_OUTCOMES).
+# (only update receipts; the Desktop RPC keeps UPDATE_OUTCOMES).
 UPDATE_RUN_OUTCOMES = UPDATE_OUTCOMES | {"partial"}
-# `noesia update` pipeline stages, in pipeline order (the receipt's stage marks use these names).
+# update pipeline stages, in pipeline order (the receipt's stage marks use these names).
 UPDATE_STAGE_ORDER = ("plan", "snapshot", "apply", "deps", "build", "restart", "verify")
 UPDATE_STAGES = frozenset(UPDATE_STAGE_ORDER)
 # Desktop's packaged updaters (electron-updater, App Installer, Store) fail at their own steps.
@@ -471,7 +471,7 @@ EXTENSION_REGISTRY_IDS = frozenset({
     "browse-sh", "clawhub", "github", "noesia-index", "lobehub", "official", "skills-sh", "url", "well-known",
 })
 EXTENSION_REGISTRIES = EXTENSION_REGISTRY_IDS | frozenset({"none", "other", "unresolved"})
-# Why a `noesia update` run failed or was refused, derived from the FINAL receipt only
+# Why a update run failed or was refused, derived from the FINAL receipt only
 # (shared_metrics_update.update_failure_class); ``none`` unless outcome is failed/refused/partial.
 UPDATE_FAILURE_CLASSES = frozenset({
     "aborted_before_apply",  # fallback: exited before the checkout moved with no reason recorded
@@ -494,7 +494,7 @@ UPDATE_FAILURE_CLASSES = frozenset({
     "permission_denied",     # the run ended on a PermissionError
 })
 # The exit that stopped a run before its apply stage mark, recorded at the exit itself as one of
-# these tokens (update_receipt.record_stop_reason -> the receipt's ``stop_class``).
+# these tokens (the receipt's ``stop_class``).
 UPDATE_STOP_CLASSES = frozenset({
     "branch_missing",         # the target branch exists neither locally nor on origin
     "branch_unsupported",     # --branch on the Windows ZIP fallback

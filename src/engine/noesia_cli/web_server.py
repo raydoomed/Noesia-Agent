@@ -207,10 +207,6 @@ def _app_state_default(app: FastAPI, name: str, factory):
         return value
 
 
-def _get_chat_argv_lock(app: FastAPI) -> asyncio.Lock:
-    return _app_state_default(app, "chat_argv_lock", asyncio.Lock)
-
-
 def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
     return _app_state_default(app, "pty_active_session_files", dict)
 
@@ -291,7 +287,7 @@ def _ssh_runtime_intact() -> bool:
     return (st.st_dev, st.st_ino) == (device, inode)
 
 
-# In-browser Chat tab (/chat, /api/pty, /api/ws): always enabled. A module
+# In-browser Chat tab (/chat, /api/ws): always enabled. A module
 # constant (not an inlined True) so the WS endpoints and SPA token injection
 # share one testable seam.
 _DASHBOARD_EMBEDDED_CHAT_ENABLED = True
@@ -1213,7 +1209,7 @@ def _on_server_started(
 
     # Positive process identity in the machine spawn ledger (+ Windows
     # kill-on-close job). Registered AFTER the bind so the entry carries the
-    # ACTUAL port — what lets `noesia update` relaunch a manually-started serve
+    # ACTUAL port — what lets update relaunch a manually-started serve
     # on its real endpoint (#63206).
     def _register_identity() -> None:
         from noesia_cli.process_identity import attach_self_to_kill_on_close_job, register_self

@@ -6,20 +6,20 @@ plugin keeps its names, config keys and env vars, so migrating is only "install 
 contract is the one memory providers established (``memory_provider_migration``, whose helpers this
 reuses; memory is not a row because its plugin name comes from ``memory.provider``, not a table):
 
-* ``noesia update`` installs the plugin for every profile home sharing the venv that uses the feature.
+* update installs the plugin for every profile home sharing the venv that uses the feature.
 * Agent start and gateway start retry once per process for the active home (Desktop users update
-  through the app and never run ``noesia update``), honouring ``security.allow_lazy_installs``.
+  through the app and never run update), honouring ``security.allow_lazy_installs``.
 * After a failed attempt (catalog miss or unreachable, failed install) starts skip the row for
   an hour, doubling with each further failure up to a week, so an offline
   machine pays the network round trip once, not on every ``noesia chat``, and a home whose install
-  cannot succeed stops failing every hour; ``noesia update`` always retries.
+  cannot succeed stops failing every hour; update always retries.
 * A home gets the plugin automatically at most once (``_left_core_installed`` in its config.yaml):
   ``noesia plugins remove`` afterwards is the user's choice and sticks.
 
 Installs go through the normal catalog install path at the reviewed pin (kill list, dependency
 constraints, enable). Unattended dependency consent covers only these rows: the feature shipped in
 core, so its users already accepted its dependencies. Agent/gateway start always installs with it
-(nothing can answer a prompt there); ``noesia update`` in a terminal still asks. Every outcome
+(nothing can answer a prompt there); update in a terminal still asks. Every outcome
 reaches the user (terminal, Desktop, chat); a gateway-start outcome waits for the home's first agent
 to deliver it.
 """
@@ -366,7 +366,7 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         if present:
             continue
         if backoff and _failed_recently(home, feature.plugin):
-            logger.info("%s plugin install failed recently for %s; retrying later or on `noesia update`",
+            logger.info("%s plugin install failed recently for %s; retrying later or on the next start",
                         feature.label, home)
             continue
         if catalog_source(feature.plugin) is None:
@@ -433,7 +433,7 @@ def migrate_home(home: Path, *, install: Callable[[str], dict], say: Callable[[s
 
 
 def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
-    """``noesia update`` hook: every profile home sharing this venv. Grouped by plugin and each home's
+    """update hook: every profile home sharing this venv. Grouped by plugin and each home's
     unattended consent like the memory migration: homes of one group share dependency answers, and a
     failure names the rest of its group in one line instead of failing them one by one."""
     from noesia_cli.plugins_cmd_install import shared_dependency_answers

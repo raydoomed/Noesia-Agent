@@ -16,15 +16,12 @@ _TOOL_OUTPUT_CAP = 5000
 
 
 def stream_json_requested(args) -> bool:
-    """True when ``--format stream-json`` was passed; exits 2 on the combinations the protocol forbids
-    (no query to answer, or the interactive TUI transport) and forces quiet mode on ``args``."""
+    """True when ``--format stream-json`` was passed; exits 2 when there is no query to answer and
+    forces quiet mode on ``args``."""
     if getattr(args, "output_format", "text") != "stream-json":
         return False
     if not (getattr(args, "query", None) or getattr(args, "query_file", None)):
         print("Error: --format stream-json requires -q/--query.", file=sys.stderr)
-        raise SystemExit(2)
-    if getattr(args, "tui", False):
-        print("Error: --format stream-json cannot be used with --tui.", file=sys.stderr)
         raise SystemExit(2)
     args.quiet = True
     return True

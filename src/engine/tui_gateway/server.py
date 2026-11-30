@@ -86,11 +86,6 @@ sys.excepthook = _panic_hook
 threading.excepthook = lambda args: _record_crash(
     "thread exception", args.exc_type, args.exc_value, args.exc_traceback, thread_name=args.thread.name)
 
-with contextlib.suppress(Exception):
-    from noesia_cli.banner import prefetch_update_check
-
-    prefetch_update_check()
-
 from tui_gateway.render import make_stream_renderer, render_diff, render_message
 
 _sessions: dict[str, dict] = {}
@@ -182,6 +177,7 @@ _LONG_HANDLERS = frozenset({
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
     "browser.manage", "cli.exec", "complete.path", "complete.slash", "llm.oneshot", "model.options",
+    "model.save_key",
     "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.info", "pet.select", "pet.thumb",
     "learning.frames", "plugins.manage", "plugins.catalog.lookup", "reload.mcp", "mcp.servers.test",
     "mcp.servers.oauth.start",
@@ -1607,7 +1603,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
         "running": bool(sess.get("running")), "turn_started_at": _turn_started_at(session),
         "title": _session_live_title(sess, session_key) if session_key else "",
         "stored_session_id": session_key or "", "desktop_contract": DESKTOP_BACKEND_CONTRACT,
-        "version": "", "release_date": "", "update_behind": None, "update_command": "",
+        "version": "", "release_date": "",
         "usage": _session_usage_snapshot(session),
         "profile_name": profile_name_for_home(sess.get("profile_home")) or _current_profile_name(),
     }
@@ -1634,15 +1630,11 @@ def _session_info(agent, session: dict | None = None) -> dict:
     with contextlib.suppress(Exception):
         info["system_prompt"] = (
             mirror.get("system_prompt") if "system_prompt" in mirror else getattr(agent, "_cached_system_prompt", "") or "")
-    with contextlib.suppress(Exception):
-        from noesia_cli.banner import get_update_result
-        from noesia_cli.config import recommended_update_command
-        # Two assignments (not one info.update): if recommended_update_command() raises,
-        # update_behind must still be reported, as on main.
-        info["update_behind"] = get_update_result(timeout=0.5)
-        info["update_command"] = recommended_update_command()
     if live_agent and (warn := _probe_credentials(agent)):
         info["credential_warning"] = warn
+    with contextlib.suppress(Exception):
+        from gateway.session_local import pending_view_rows
+        info["pending"] = pending_view_rows(_get_db(), session_key)
     return info
 
 

@@ -42,7 +42,7 @@ def _sqlite_upgrade_hint(install_method: str | None = None) -> str:
     method = install_method or detect_install_method(PROJECT_ROOT)
     cmd = recommended_update_command_for_method(method)
     action = cmd if is_nix_install_method(method) else {  # nix: prose guidance, not a shell command
-        "docker": f"run `{cmd}`, then recreate all Noesia containers", "apt": f"run `{cmd}`"}.get(method, "run `noesia update`")
+        "docker": f"run `{cmd}`, then recreate all Noesia containers", "apt": f"run `{cmd}`"}.get(method, cmd)
     return f"({action}; fixed versions: 3.51.3+ / 3.50.7 / 3.44.6 — see https://sqlite.org/wal.html#walresetbug)"
 
 
@@ -282,8 +282,8 @@ def _check_gateway_service_linger(issues: list[str]) -> None:
 
 _TCC_CDHASH_DETAIL = (
     "the desktop bundle's designated requirement is cdhash-pinned (pre-#73681 build) — rebuilds invalidate "
-    "all permission grants. Run `noesia update` to get the stable identifier-pinned signing identity, "
-    "then re-grant permissions once.")
+    "all permission grants. Run `noesia desktop --force` to rebuild with the stable identifier-pinned "
+    "signing identity, then re-grant permissions once.")
 _TCC_STABLE_DETAIL = {
     True: "(certificate-anchored DR; grants survive rebuilds)",
     False: "(identifier-pinned DR; grants survive rebuilds — for the strongest anchor, see `noesia desktop --setup-tcc-identity`)",

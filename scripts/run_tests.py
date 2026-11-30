@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +37,13 @@ TEST_TIMEOUT_S = 300
 #   test_keymap.py（_to_native/_from_native）、test_markdown_stream.py（_open_link/_photo_name）、
 #   test_memory_page.py（_memory_file）、test_ptt_window.py（_key_name/_PttKeyDialog）
 PRIVATE_MAX = 4
+
+#: 三对 (文件名, 符号名)：确实是契约、只能直接 import 的私有符号。
+PRIVATE_ALLOW = [
+    ("test_a3_gui_log_root.py", "_setup_gui_log"),
+    ("test_a9_pending_in_replies.py", "_attach_todo_state"),
+    ("test_b11_auto_continue_text.py", "_NOTICE_LABELS"),
+]
 
 
 def _private_in_source(text: str) -> bool:
@@ -58,6 +67,39 @@ def private_importers(files: list[Path]) -> list[Path]:
     return [f for f in files if _private_in_source(f.read_text(encoding="utf-8", errors="ignore"))]
 
 
+def _private_names(text: str) -> set[str]:
+    """`from a import b, _c` 里所有 `_开头的名字`（多行括号写法一并覆盖）。"""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names |= {alias.name for alias in node.names if alias.name.startswith("_")}
+    return names
+
+
+def _private_attrs_in_source(text: str) -> bool:
+    """`obj._hidden` 这类跨模块摸私有属性的写法。
+
+    自己身上（`self._x`、`cls._x`）不算：那是对象自己的内部状态，不是跨模块依赖。
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            base = node.value
+            while isinstance(base, ast.Attribute):
+                base = base.value
+            if isinstance(base, ast.Name) and base.id in ("self", "cls"):
+                continue
+            return True
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="跑 tests/ 下的回归脚本")
     parser.add_argument("--dir", default=str(PROJECT_ROOT / "tests"), help="用例目录（默认 tests/）")
@@ -79,6 +121,12 @@ def main() -> int:
         return 2
 
     failed: list[str] = []
+    # 窗口档（位置/大小）必须落本次运行的临时目录：不隔离的话跑一条用例就往仓库
+    # `data/settings/window.ini` 写一次，把用户手上的窗口状态冲掉。
+    state_dir = Path(tempfile.mkdtemp(prefix="noesia-window-state-"))
+    window_state = state_dir / "window.ini"
+    print(f"  WINDOW_STATE {window_state}")
+    child_env = {**os.environ, "NOESIA_WINDOW_STATE": str(window_state)}
     for f in files:
         try:
             proc = subprocess.run(
@@ -88,6 +136,7 @@ def main() -> int:
                 encoding="utf-8",
                 errors="replace",
                 timeout=TEST_TIMEOUT_S,
+                env=child_env,
             )
         except subprocess.TimeoutExpired as exc:
             failed.append(f.name)
@@ -109,14 +158,25 @@ def main() -> int:
             print(f"        {line}")
 
     priv = private_importers(files)
-    if len(priv) > PRIVATE_MAX:
+    allowed: dict[str, set[str]] = {}
+    for filename, symbol in PRIVATE_ALLOW:
+        allowed.setdefault(filename, set()).add(symbol)
+
+    def _exempt(f: Path) -> bool:
+        return _private_names(f.read_text(encoding="utf-8", errors="ignore")) <= allowed.get(f.name, set())
+
+    exempt = [f for f in priv if _exempt(f)]
+    counted = [f for f in priv if not _exempt(f)]
+    attr_count = sum(1 for f in files
+                     if _private_attrs_in_source(f.read_text(encoding="utf-8", errors="ignore")))
+    if len(counted) > PRIVATE_MAX:
         failed.append("护栏")
-        print(f"  FAIL  护栏：{len(priv)} 个测试文件直接依赖私有符号（上限 {PRIVATE_MAX}）")
-        for f in priv:
+        print(f"  FAIL  护栏：属性访问 {attr_count} 个文件 · import 依赖 {len(counted)}/{PRIVATE_MAX} 个文件（上限 {PRIVATE_MAX}）")
+        for f in counted:
             print(f"        {f.name}")
         print("        新用例改走公开路径；确实要测私有函数，先说明为什么它是契约")
     else:
-        print(f"  PASS  护栏：私有符号依赖 {len(priv)}/{PRIVATE_MAX} 个文件，没有新增")
+        print(f"  PASS  护栏：属性访问 {attr_count} 个文件 · import 依赖 {len(counted)}/{PRIVATE_MAX} 个文件，白名单 {len(exempt)} 个")
 
     print(f"\n{len(files)} 个回归脚本，失败 {len(failed)} 个")
     return 0 if not failed else 1

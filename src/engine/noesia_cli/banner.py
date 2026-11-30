@@ -7,9 +7,6 @@ import shutil
 import sys
 import threading
 from pathlib import Path
-from noesia_cli import source_check
-# Historical updater import (tests/compat/old_updater_surface.json). In-tree callers use the owner.
-from noesia_cli.source_check import _github_compare_behind
 from noesia_constants import get_noesia_home
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -24,16 +21,6 @@ logger = logging.getLogger(__name__)
 # ANSI building blocks for conversation display (``_DIM``/``_RST`` are imported by callbacks.py).
 _DIM = "\033[2m"
 _RST = "\033[0m"
-
-
-def _check_via_pypi() -> Optional[int]:
-    # Shim to stop the old updater doing work until relaunch. no registry query.
-    return None
-
-
-def check_via_pypi() -> Optional[int]:
-    # Shim to stop the old updater doing work until relaunch. status is unknown.
-    return None
 
 
 def _quiet(fn, default=None):
@@ -157,136 +144,25 @@ def _resolve_repo_dir() -> Optional[Path]:
     return repo_dir if (repo_dir / ".git").exists() else None
 
 
-def get_git_banner_state(repo_dir: Optional[Path] = None) -> Optional[dict]:
-    """Return upstream/local git hashes for the startup banner.
-
-    Cached per-process (default ``repo_dir`` only): 2-3 git subprocesses (~100ms) whose result
-    cannot change under a running CLI. The cache lets ``prefetch_banner_data()`` pay it off-thread.
-    """
-    if repo_dir is not None:
-        return _compute_git_banner_state(repo_dir)
-    return _memo("_git_banner_state_cache", _compute_git_banner_state)
-
-
-def _baked_banner_state() -> Optional[dict]:
-    """Banner state from the baked build SHA (Docker image path), or None."""
-    def _baked():
-        from noesia_cli.version_info import get_code_identity
-        return get_code_identity().get("short_sha")
-    baked = _quiet(_baked)
-    return {"upstream": baked, "local": baked, "ahead": 0} if baked else None
-
-
-def _compute_git_banner_state(repo_dir: Optional[Path] = None) -> Optional[dict]:
-    repo_dir = repo_dir or _resolve_repo_dir()
-    if repo_dir is None:
-        return _baked_banner_state()
-    upstream, local = (source_check._git_stdout(["rev-parse", "--short=8", rev], cwd=repo_dir) for rev in ("origin/main", "HEAD"))
-    if not upstream or not local:
-        # Live-git lookup failed (e.g. shallow clone without origin/main).
-        return _baked_banner_state()
-    ahead = source_check._git_count(["rev-list", "--count", "origin/main..HEAD"], cwd=repo_dir) or 0
-    return {"upstream": upstream, "local": local, "ahead": max(ahead, 0)}
-
-
-_RELEASE_URL_BASE = "https://github.com/noesia/noesia-agent/releases/tag"
-
-
-def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
-    """Return ``(tag, release_url)`` for the latest local git tag, or None (a miss is cached too).
-
-    Release URL always points at the canonical ``noesia/noesia-agent`` repo (forks get no link).
-    """
-    def _compute():
-        rd = repo_dir or _resolve_repo_dir()
-        tag = source_check._git_stdout(["describe", "--tags", "--abbrev=0"], cwd=rd, timeout=3) if rd else None
-        return (tag, f"{_RELEASE_URL_BASE}/{tag}") if tag else None
-    return _memo("_latest_release_cache", _compute)
-
-
 def format_banner_version_label() -> str:
     """Return the version label shown in the startup banner title."""
     from noesia_cli.config import get_project_root
     from noesia_cli.steward import read_install_stamp
-    from noesia_cli.update_channel import is_canary_tag
 
     stamp = read_install_stamp(get_project_root())
     if stamp.get("distribution") == "desktop-app":
         label = f"Noesia Agent v{get_version_info().derived_version}"
         if stamp.get("source") == "commit-build":
             return f"{label} · commit-build · {str(stamp.get('commit') or '')[:12]}"
-        if stamp.get("tag"):
-            channel = "canary" if is_canary_tag(stamp["tag"]) else "stable"
-            return f"{label} · {channel}"
         if stamp.get("payload") == "bootstrap":
-            # The old installer shell's CLI backend: the shell never updates
-            # itself (`self`), the managed checkout under it does. Name the
-            # shell so it doesn't read as a plain packaged build.
             return f"{label} · installer"
         return label
-
-    base = f"Noesia Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
-    from noesia_cli.config import load_config
-    from noesia_cli.update_channel import resolve_update_channel
-
-    channel = resolve_update_channel(_quiet(load_config), get_project_root())
-    if channel != "main":
-        head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
-        return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
-    state = get_git_banner_state()
-    if not state:
-        return base
-    upstream, local = state["upstream"], state["local"]
-    ahead = int(state.get("ahead") or 0)
-    if ahead <= 0 or upstream == local:
-        return f"{base} · upstream {upstream}"
-    return f"{base} · upstream {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
-
-
-# === Non-blocking update check ===
-
-_update_result: Optional[int] = None
-_update_check_done = threading.Event()
+    return f"Noesia Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
 
 
 def _daemon(name: Optional[str], target) -> None:
     """Start a daemon thread running ``target`` with any exception swallowed."""
     threading.Thread(target=lambda: _quiet(target), name=name, daemon=True).start()
-
-
-def _skip_background_prefetch() -> bool:
-    """True when the banner's background prefetch threads must not start.
-
-    Under pytest the prefetch daemon threads shell out to git (``rev-parse``,
-    ``remote get-url``, the banner's git state) at an arbitrary point after
-    import, and any test that patches the process-wide ``subprocess`` singleton
-    (``patch("subprocess.run")`` / ``patch("subprocess.Popen")``) can record
-    that stray spawn in place of the call it meant to pin.  Importing
-    ``tui_gateway.server`` starts this prefetch, which is what flaked
-    tests/tui_gateway/test_bot_relay_methods.py.
-    Nothing under pytest needs a live update check; tests that exercise the
-    prefetch itself monkeypatch this predicate to False.
-
-    ``PYTEST_CURRENT_TEST`` is only set while a test runs, not during
-    collection-time imports, hence the ``sys.modules`` check as well.
-    """
-    return "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules
-
-
-def prefetch_update_check():
-    """Kick off update check in a background daemon thread.
-
-    No-op under pytest — see ``_skip_background_prefetch``.
-    """
-    if _skip_background_prefetch():
-        _update_check_done.set()
-        return
-
-    def _run():
-        global _update_result
-        _update_result = source_check.check_for_updates(passive=True).get("behind")
-        _update_check_done.set()
-    _daemon(None, _run)
 
 
 _banner_data_prefetch_started = False
@@ -295,46 +171,16 @@ _banner_data_prefetch_started = False
 def prefetch_banner_data():
     """Warm the banner's subprocess/I/O-heavy inputs in a daemon thread.
 
-    Git state (~130ms) and the skills index (~110ms) are cached per-process by their own modules,
-    so warming them while the main thread pays the CPU-bound imports overlaps GIL-releasing I/O
-    with import work. Idempotent; failures don't matter because the banner recomputes anything missing.
+    The skills index (~110ms) is cached per-process by its own module, so warming it while the main
+    thread pays the CPU-bound imports overlaps GIL-releasing I/O with import work. Idempotent;
+    failures don't matter because the banner recomputes anything missing.
     """
     global _banner_data_prefetch_started
     if _banner_data_prefetch_started:
         return
-    if _skip_background_prefetch():
-        # Same stray-git-spawn cross-talk class as prefetch_update_check:
-        # get_git_banner_state() shells out via the shared subprocess
-        # singleton from a daemon thread, poisoning process-wide subprocess
-        # mocks in unrelated tests.
-        _banner_data_prefetch_started = True
-        return
     _banner_data_prefetch_started = True
     _daemon("banner-data-prefetch", lambda: [_quiet(warm) for warm in (
-        get_git_banner_state, get_latest_release_tag, get_available_skills)])
-
-
-def get_update_result(timeout: float = 0.5) -> Optional[int]:
-    """Get result of prefetched check. Returns None if not ready."""
-    _update_check_done.wait(timeout=timeout)
-    return _update_result
-
-
-def _format_update_notice(behind: int) -> str:
-    """Render the update warning line for a non-zero ``behind`` result."""
-    from noesia_cli.config import get_managed_update_command, recommended_update_command
-    if behind > 0:
-        return (
-            f"[bold yellow]⚠ {behind} {_plural(behind, 'commit')} behind[/]"
-            f"[dim yellow] — run [bold]{recommended_update_command()}[/bold] to update[/]")
-    # UPDATE_AVAILABLE_NO_COUNT (nix): an update exists but we don't know by how much, nor how
-    # the user installed (nix run, profile, system flake, home-manager).
-    managed_cmd = get_managed_update_command()
-    suffix = f"[dim yellow] — run [bold]{managed_cmd}[/bold][/]" if managed_cmd else ""
-    return f"[bold yellow]⚠ update available[/]{suffix}"
-
-
-_deferred_update_notice_started = False
+        get_available_skills,)])
 
 
 def _render_markup_to_ansi(markup: str) -> str:
@@ -350,29 +196,7 @@ def _render_markup_to_ansi(markup: str) -> str:
     return buf.getvalue().rstrip("\n")
 
 
-def _defer_update_notice(max_wait: float = 30.0) -> None:
-    """Print the update warning once the prefetched check completes (at most once per process).
-
-    Used when the banner rendered before the update prefetch finished so startup never blocks on
-    git/network. The notice lands after prompt_toolkit owns the terminal, so it is routed through
-    ``cprint`` (prompt_toolkit's renderer prints above a running application from any thread).
-    """
-    global _deferred_update_notice_started
-    if _deferred_update_notice_started:
-        return
-    _deferred_update_notice_started = True
-
-    def _wait_and_print() -> None:
-        if _update_check_done.wait(timeout=max_wait) and _update_result:
-            cprint(_render_markup_to_ansi(_format_update_notice(_update_result)))
-    _daemon("update-notice", _wait_and_print)  # never break the session over an update notice
-
-
 # === Welcome banner ===
-
-def _plural(n: int, word: str) -> str:
-    return word if n == 1 else f"{word}s"
-
 
 def _format_context_length(tokens: int) -> str:
     """Format a token count for display (e.g. 128000 → '128K', 1048576 → '1M')."""
@@ -738,24 +562,11 @@ def build_welcome_banner(
     if _profile_name and _profile_name != "default":
         right_lines.append(f"[bold {accent}]Profile:[/] [{text}]{_profile_name}[/]")
     right_lines.append(f"[dim {dim}]{' · '.join(summary_parts)}[/]")
-    # Update check — NEVER block the banner on it: the prefetch does git/network work that rarely
-    # finishes before render, so a blocking wait adds its full timeout to every startup. If not
-    # ready, a daemon thread prints the same notice above the prompt when it lands.
-    def _update_line():
-        behind = get_update_result(timeout=0.05)
-        if behind is None and not _update_check_done.is_set():
-            _defer_update_notice()
-        elif behind is not None and behind != 0:
-            right_lines.append(_format_update_notice(behind))
-    _quiet(_update_line)  # Never break the banner over an update check
     layout_table = Table.grid(padding=(0, 2))
     layout_table.add_column("left", justify="left")
     layout_table.add_column("right", justify="left")
     layout_table.add_row("\n".join(left_lines), "\n".join(right_lines))
     version_label = format_banner_version_label()
-    release_info = get_latest_release_tag()
-    if release_info:
-        version_label = f"[link={release_info[1]}]{version_label}[/link]"
     outer_panel = Panel(
         layout_table, title=f"[bold {_skin_color('banner_title', '#FFD700')}]{version_label}[/]",
         border_style=_skin_color("banner_border", "#CD7F32"), padding=(0, 2))

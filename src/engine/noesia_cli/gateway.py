@@ -32,6 +32,121 @@ if os.name == "posix":
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
+# Progress cadence: the gateway refreshes ``active_work`` every 30s; printing faster only repeats it.
+DRAIN_REPORT_INTERVAL_S = 30.0
+
+
+def _drain_fmt_elapsed(seconds) -> str:
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return "?"
+    return f"{total // 60}m{total % 60:02d}s" if total >= 60 else f"{total}s"
+
+
+def _drain_cron_job_name(job_id: str, home: Path | None) -> str | None:
+    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it)."""
+    try:
+        from noesia_constants import reset_noesia_home_override, set_noesia_home_override
+        from cron.jobs import load_jobs
+
+        token = set_noesia_home_override(home) if home else None
+        try:
+            for job in load_jobs():
+                if str(job.get("id")) == job_id:
+                    return str(job.get("name") or "") or None
+        finally:
+            if token is not None:
+                reset_noesia_home_override(token)
+    except Exception:
+        return None
+    return None
+
+
+def describe_active_work_unit(unit: dict, home: Path | None = None) -> str:
+    """One human line for one ``active_work`` entry; unknown shapes degrade to their ``kind``."""
+    kind = str(unit.get("kind") or "work")
+    pid = unit.get("pid")
+    pid_part = f" pid {pid}" if pid else ""
+    elapsed = unit.get("elapsed_s")
+    elapsed_part = f", running {_drain_fmt_elapsed(elapsed)}" if elapsed is not None else ""
+    if kind == "cron":
+        job_id = str(unit.get("job_id") or "?")
+        name = _drain_cron_job_name(job_id, home)
+        label = f"cron job {job_id}" + (f" ({name})" if name else "")
+        where = f" in external worker{pid_part}" if unit.get("external") else f" in-process{pid_part}"
+        return f"{label}{where}{elapsed_part}"
+    if kind == "chat":
+        session = str(unit.get("session") or "?")
+        model = unit.get("model")
+        tool = unit.get("current_tool")
+        detail = ", ".join(p for p in (f"model {model}" if model else "", f"tool {tool}" if tool else "") if p)
+        return f"chat turn {session}{pid_part}{elapsed_part}" + (f" [{detail}]" if detail else "")
+    if kind == "delegation":
+        goal = str(unit.get("goal") or "").strip()
+        return (f"background delegation {unit.get('delegation_id') or '?'}{pid_part}{elapsed_part}"
+                + (f" [{goal}]" if goal else ""))
+    return f"{kind} run{pid_part}{elapsed_part}"
+
+
+def read_active_work(home: Path | None = None) -> list | None:
+    """``active_work`` as the gateway last published it, or None (old gateway / not draining / unreadable)."""
+    try:
+        from gateway.status import read_runtime_status
+
+        record = read_runtime_status(home / "gateway_state.json" if home else None) or {}
+        work = record.get("active_work")
+        return list(work) if isinstance(work, list) else None
+    except Exception:
+        return None
+
+
+def _drain_chat_command(home: Path | None) -> str:
+    """The chat command that opens *home*'s profile: a bare ``noesia chat`` opens the default one."""
+    from noesia_constants import profile_name_for_home
+
+    name = profile_name_for_home(home)
+    return f"noesia -p {name} chat" if name and name != "default" else "noesia chat"
+
+
+def format_drain_report(work: list | None, *, remaining_s: float, home: Path | None = None) -> str:
+    """Multi-line progress block: what the gateway is waiting on plus how to stop waiting."""
+    lines = [f"  ⏳ still draining — {max(remaining_s, 0):.0f}s left before the forced restart"]
+    if work is None:
+        lines.append("     (gateway did not report what it is waiting on — pre-update gateway or unreadable state file)")
+    elif not work:
+        lines.append("     (no active work reported; the gateway should exit momentarily)")
+    else:
+        lines.append(f"     waiting on {len(work)} active work unit(s):")
+        lines.extend(f"       • {describe_active_work_unit(u, home)}" for u in work)
+        if any(isinstance(u, dict) and u.get("kind") == "chat" for u in work):
+            # The draining gateway stays reachable for this (#139041): a chat turn parked on an
+            # approval/clarify is answered from a client, not waited out.
+            lines.append("     a chat turn waiting on an approval or clarify question can be answered now: "
+                         f"open it with `{_drain_chat_command(home)}` (resume the session)")
+        lines.append("     finish or kill the work above to release the drain now; "
+                     "agent.restart_after_turn_timeout in config.yaml caps this wait")
+    return "\n".join(lines)
+
+
+def drain_progress_reporter(home: Path | None = None, *, budget_s: float,
+                            interval_s: float = DRAIN_REPORT_INTERVAL_S,
+                            emit=print):
+    """Return a zero-arg callback for ``_wait_for_pid_exit(on_progress=...)`` that prints the drain
+    report every ``interval_s`` while the wait is in progress."""
+    started = time.monotonic()
+    state = {"last": started}
+
+    def _tick() -> None:
+        now = time.monotonic()
+        if now - state["last"] < interval_s:
+            return
+        state["last"] = now
+        emit(format_drain_report(read_active_work(home), remaining_s=budget_s - (now - started), home=home))
+
+    return _tick
+
+
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
 from gateway.status import terminate_pid
 from gateway.restart import (
@@ -270,7 +385,7 @@ def _graceful_restart_via_sigusr1(pid: int, drain_timeout: float, *, on_progress
     gateway/run.py maps SIGUSR1 to ``request_restart(via_service=True)``: refuse new turns, drain,
     ``stop()``, exit; the supervisor relaunches. ``drain_timeout`` must cover after-turn wait + the full stop
     envelope — pass ``resolve_restart_exit_wait_budget(...)``. ``on_progress`` (zero-arg) runs on every poll so
-    a long wait can report what the gateway is still holding for (``update_cmd_drain_report``).
+    a long wait can report what the gateway is still holding for (``drain_progress_reporter``).
     """
     if not hasattr(signal, "SIGUSR1") or pid <= 0:
         return False
@@ -304,7 +419,7 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------
 # A gateway whose asyncio loop is stalled cannot handle SIGTERM/SIGUSR1, so the drain wait burns
-# its full budget and `noesia update` can deadlock. Two witnesses classify the loop BEFORE any
+# its full budget and the restart waiting on it can deadlock. Two witnesses classify the loop BEFORE any
 # drain wait: the heartbeat file ``state/gateway.heartbeat`` (rewritten every 30s on a thread, so
 # staleness alone is not proof) and the loop-tick socket ``state/gateway.loop-tick.<pid>.sock``
 # answered by the loop itself; the payload records whether the socket is armed (``loop_tick_socket``).
@@ -318,7 +433,7 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
 # --- Wedged-gateway detection + bounded escalation (#81642) ----------------- A gateway whose asyncio loop
 # is stalled (e.g. an in-loop compression pass, #72707) cannot process SIGTERM/SIGUSR1 shutdown: the drain
 # wait then burns the full drain budget (180s by default), warns "still running after 180.0s — restart may
-# fail", and `noesia update` can deadlock behind it. The loop publishes a liveness signal precisely for this
+# fail", and the restart waiting on it can deadlock behind it. The loop publishes a liveness signal precisely for this
 # case: an asyncio task rewrites ``state/gateway.heartbeat`` every 30s (#66892), so a frozen loop stops
 # refreshing the file while a busy-but-alive loop keeps refreshing it. Since #90502 the heartbeat write runs
 # on a thread (a stalling filesystem must not be able to block the loop the watchdog watches), which costs
@@ -703,7 +818,7 @@ def _windows_process_listing() -> str | None:
     hides the console window this windowless pythonw backend would flash."""
     # Prefer wmic when present (fast, stable output format). On modern Windows 11 / Win 10 late builds, wmic
     # has been removed as part of the WMIC deprecation — fall back to PowerShell's Get-CimInstance. A spawn
-    # failure or timeout (result is None) trips the fallback. ``noesia update`` hung exactly there on
+    # failure or timeout (result is None) trips the fallback. update hung exactly there on
     # slow-WMI machines where the full Win32_Process scan exceeds its budget (#87134). bounded_probe_run
     # also hides the console window: this scan runs inside the windowless pythonw.exe gateway/desktop
     # backend, so a bare wmic/powershell spawn would flash a conhost window on every watchdog probe.
@@ -752,7 +867,7 @@ def _filter_venv_launcher_stubs(pids: list[int]) -> list[int]:
 
 
 def find_gateway_pids(exclude_pids: set | None = None, all_profiles: bool = False) -> list:
-    """Find running gateway PIDs for the current profile, or every profile with ``all_profiles`` (``noesia update``)."""
+    """Find running gateway PIDs for the current profile, or every profile with ``all_profiles``."""
     _exclude = set(exclude_pids or set())
     pids: list[int] = []
     if not all_profiles:
@@ -959,7 +1074,7 @@ def _capture_gateway_argv(pid: int) -> list[str] | None:
 
 
 def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | None:
-    """Choose who relaunches a profile gateway after ``noesia update``: ``--external-supervisor`` gateways
+    """Choose who relaunches a profile gateway the caller is about to pause: ``--external-supervisor`` gateways
     exit back to their manager (a detached watcher would race its replacement); otherwise arm the
     profile-derived detached watcher, falling back to replaying the captured command line.
 
@@ -997,7 +1112,7 @@ def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
 GATEWAY_RESTART_WATCHER_TIMEOUT_S = 120
 """How long the detached restart watcher waits for the old PID to exit before giving up.
 
-``noesia update``'s post-relaunch liveness check budgets against this: the watcher spawns the new
+Any post-relaunch liveness check must budget against this: the watcher spawns the new
 gateway only AFTER the old PID is gone, so a verification window shorter than this can expire
 before the relaunch it is verifying has even started (#107002).
 """
@@ -1012,7 +1127,7 @@ def _restart_argv_is_host_gateway(argv: list[str]) -> bool:
     1. this process's own settled multiplex verdict (``is_multiplex_active`` — set by
        boot after ``resolve_multiplex_mode``; the gateway replaying its own restart);
     2. the live host gateway's published rendezvous record (proof the RUNNING owner
-       settled multiplex — the update/fleet process replaying a foreign gateway's
+       settled multiplex — a process replaying a foreign gateway's
        captured argv has no settled flag of its own);
     3. only then the compatibility default-root comparison.
     """
@@ -1728,11 +1843,6 @@ def kill_gateway_processes(force: bool = False, exclude_pids: set | None = None,
     ``gateway stop --all`` would otherwise SIGTERM the account's real gateway."""
     killed = 0
     pids = find_gateway_pids(exclude_pids=exclude_pids, all_profiles=all_profiles)
-    if all_profiles:
-        from noesia_cli.update_fleet_scope import partition_gateway_pids_by_scope
-        pids, foreign = partition_gateway_pids_by_scope(pids)
-        for pid, home in foreign:
-            print(f"↷ PID {pid}: gateway of {'another Noesia home (' + home + ')' if home else 'an unreadable home'} — left alone")
     for pid in pids:
         try:
             expected_start_time = None
@@ -3793,7 +3903,6 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
         f"⏳ {scope_label} service restarting gracefully (PID {pid}) — "
         f"waiting up to {wait_budget:.0f}s for in-flight turns + drain..."
     )
-    from noesia_cli.update_cmd_drain_report import drain_progress_reporter
     if not _graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
         print(f"⚠ Graceful restart did not complete within {int(wait_budget)}s; forcing a service restart...")
         return "restart"
@@ -4746,7 +4855,6 @@ def _runtime_health_lines() -> list[str]:
         lines.append(f"⏳ Gateway draining for {action} ({count} active agent(s))")
         work = state.get("active_work")
         if isinstance(work, list) and work:
-            from noesia_cli.update_cmd_drain_report import describe_active_work_unit
             lines.extend(f"     • {describe_active_work_unit(u)}" for u in work if isinstance(u, dict))
     elif gateway_state == "stopped" and exit_reason:
         lines.append(f"⚠ Last shutdown reason: {exit_reason}")

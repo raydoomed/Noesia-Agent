@@ -338,6 +338,7 @@ class EngineWire(QtCore.QObject):
     reasoning_pending = QtCore.Signal(bool)
     reasoning_wire = QtCore.Signal(str)
     attachment_failed = QtCore.Signal(str, str)
+    draft_lost = QtCore.Signal(str)
     display_config = QtCore.Signal(dict)
     models = QtCore.Signal(list, str)
     provider_rows = QtCore.Signal(list, str)
@@ -456,6 +457,7 @@ class EngineWire(QtCore.QObject):
         self._attach_timeouts = 0
         self._pending_text = ""
         self._pending_turns: list[tuple[str, list, bool]] = []
+        self._draft_after_reconnect = ""
         # 引擎当「会话事件」推过来的待答项（审批 / 澄清）：prompt_id → 那一代。
         # 这两类不走帧 id，回票得靠 `approval.respond` / `clarify.respond`，见各自的方法。
         self._event_approvals: dict[str, dict | None] = {}
@@ -609,20 +611,13 @@ class EngineWire(QtCore.QObject):
         """挂回一场已有会话；返回「这一帧真发出去了没有」（同 `create_session`）。"""
         if self._attaching:
             return False
-        # 切到别场才算换：同一场重挂（引导里引擎换 id、历史 404 重挂）得把认过的 id 留着。
-        switching = bool(session_id) and session_id != self._stored_id
-        self._stored_id = session_id or self._stored_id
         self._attaching = True
         self._attach_since = time.monotonic()
         # 这一条挂载想要的会话：迟到的旧挂载回包不能把 `_session_id` 拉回上一场
         # （开场新建会话后，启动时那条 resume 的回包晚到，之后打的字就进了旧聊天）。
         self._attach_want = session_id or ""
-        # 切到别场：集合当场上只剩这一场，上一场的帧（后台 cron、别的聊天）从这一刻起丢，
-        # 不然它们会画在刚打开的面板上。
-        if switching:
-            self._session_ids = {session_id}
-            self._last_seq = 0
-            self._last_epoch = ""
+        # 切场的水位与会话集合在 `_session_ready` 认下那一刻才动：引擎拒了，界面还留在旧会话，
+        # 旧会话的回放水位和 id 都得原样留着（丢了旧会话真漏一段会一声不响）。
         self.reasoning_pending.emit(True)
         rid = self._call("session.resume", {"session_id": session_id, "source": SESSION_SOURCE,
                                             "omit_messages": True, "defer_history": True},
@@ -1000,7 +995,7 @@ class EngineWire(QtCore.QObject):
             return
         self._rewind_text = text
         self._rewind_row = int(row_id)
-        self.resume_session(self._session_id)  # 先拿最新 revision，rewind 是按版本号 fence 的
+        self.resume_session(self._stored_id or self._session_id)  # 先拿最新 revision，rewind 是按版本号 fence 的
 
     def _mutate(self, operation: str, payload: dict, tag: str, request_id: str = "") -> None:
         """`session.mutate` 一把梭：revision + execution_generation 都当并发栅栏带上。
@@ -1365,7 +1360,8 @@ class EngineWire(QtCore.QObject):
                    long_lived=True)
 
     def cron_delete(self, job_id: str) -> None:
-        self._call("cron.manage", {"action": "remove", "name": job_id}, tag="cron.remove")
+        # 回包得认出是哪一条：`_deleting` 记着正在删的 id，A 的回包不许解 B 的锁。
+        self._call("cron.manage", {"action": "remove", "name": job_id}, tag=f"cron.remove:{job_id}")
 
     def _call(self, method: str, params: dict, *, tag: str = "", long_lived: bool = False) -> int:
         cutoff = time.monotonic() - self._SENT_TTL_S
@@ -1414,7 +1410,7 @@ class EngineWire(QtCore.QObject):
                     self._ensure_session()
                 elif self._attach_timeouts == 1 or self._attach_timeouts % 5 == 0:
                     # 引擎彻底不回的时候别刷屏：说一次，之后每五次提一次。
-                    self.failed.emit("引擎一直没回会话，这条还攒着——再等等，或者重开一次 Noesia")
+                    self.notice.emit("排队中，连上后自动发送")
         return not self._session_id or self._attaching
 
     def _session_ready(self, session_id: str, stored_id: str = "") -> bool:
@@ -1439,10 +1435,21 @@ class EngineWire(QtCore.QObject):
         # 引导自己那一场的 resume 回包也当成别人。引导期间只认这一场——启动时发出去的那条
         # 建会话回包要是晚到，套上去之后引导那一轮的思考和正文就被会话过滤全丢掉了。
         same_stored = bool(stored_id) and stored_id == self._stored_id
+        answered_stored = stored_id
+        if not stored_id:
+            # 引擎没回存储 id（重挂时偶发）：认下的是刚才要挂的那一场，别把旧 id 当成新的。
+            stored_id = self._attach_want
+        # 「落地的是不是同一场」按认过的会话集合判：拿 `_stored_id` 比会把「还没认下的切场」
+        # 和「同一场重挂」混成一种。上面的兜底值只拿来命名 `_stored_id`，判同一场只认引擎
+        # 真回的那个 id——没回就等于没有证据，按新会话清水位，否则上一场的序号会被塞进新流的
+        # `since`，引擎照回放缓存滚过去，新会话前半段就一声不响地缺了。
+        known = bool(answered_stored) and answered_stored in self._session_ids
         if self._onboarding_started and stored_id and not same_stored and session_id:
             logger.info("skip late attach during onboarding: %s", session_id[:12])
             return False
-        if self._session_ids and stored_id and not same_stored:
+        # 同一场（回包的存储 id 就是手上这场）只是换了运行时 id：上一刻那一轮的帧还在用
+        # 旧 id 发，清了就是整段正文消失。真换场（存储 id 不同）才作废。
+        if self._session_ids and stored_id and not known and not same_stored:
             # 落地的是另一场：上一场认过的 id 全部作废
             self._session_ids.clear()
         self._session_id = session_id
@@ -1452,6 +1459,13 @@ class EngineWire(QtCore.QObject):
             self._stored_id = stored_id
         if self._stored_id:
             self._session_ids.add(self._stored_id)
+        if not known:
+            # 换了一场会话：上一场的回放水位不能带进新流的 `since`，否则补帧请求会从旧序号开始，
+            # 新会话第一段正文就漏了。引擎没回存储 id 也算换场：它没给出「还是这一场」的证据。
+            if not answered_stored:
+                logger.info("session ready w/o stored id: reset replay cursor (was seq=%s)", self._last_seq)
+            self._last_seq = 0
+            self._last_epoch = ""
         logger.info("session ready stored=%s runtime=%s", self._stored_id, self._session_id)
         # 在飞的那条落地了：如果它落地的不是我们真正想待的那一场（开场新建的那场），补挂过去。
         after, self._attach_after = self._attach_after, ""
@@ -2100,7 +2114,7 @@ class EngineWire(QtCore.QObject):
                 if self._paused:
                     self.error.emit("上一轮在重启时被打断了，这场会话卡着——先点横幅里的「丢弃那一轮」再发")
                 else:
-                    self.error.emit("上一轮在重启时被打断了，这场会话卡着——重开 Noesia 后它会自己接着跑")
+                    self.error.emit("上一轮在重启时被打断了，排队行已暂停，点横幅里的丢弃才能解开")
                 return True
         if tag == "prompt.resolve_unknown":
             self._paused_sending = False
@@ -2416,6 +2430,11 @@ class EngineWire(QtCore.QObject):
         """连接没了：跟子进程退出一个意思——在途的、排队的、打了没发的都报「没发出去」。"""
         self._started = False
         typed_but_unsent = bool(self._pending_text)
+        if typed_but_unsent:
+            # 队列里那份马上要被 `_reset_transport_state()` 清掉：先把原文交回输入框，
+            # 否则用户打了半句的话就此消失（这句不会再发出去，回填不算重发）。
+            self._draft_after_reconnect = self._pending_text
+            self.draft_lost.emit(self._draft_after_reconnect)
         had_turn = self._turn is not None
         had_pending = bool(self._pending_turns)
         # 在途的 RPC 也要收账：不合成一条失败回包，等它们的界面就一直停在「正在…」

@@ -246,7 +246,7 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never
         running work or control traffic — recognized slash commands (incl. /pause off, the in-band
-        resume) and replies owned by in-flight work (pending update prompt, running session,
+        resume) and replies owned by in-flight work (running session,
         pending slash-confirm, dangerous-command approval) all pass through."""
         with suppress(Exception):
             _estop_cmd = event.get_command()
@@ -256,9 +256,6 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
                     return True
         with suppress(Exception):
             _estop_key = self._session_key_for_source(source)
-            _estop_state = self._peek_session_state(_estop_key)
-            if _estop_state is not None and _estop_state.persistent.update_prompt_pending:
-                return True
             # A running session covers steering plus pending clarify / tool approvals it holds.
             if self._is_session_running(_estop_key):
                 return True
@@ -295,65 +292,6 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
             getattr(source, "chat_id", None) or "unknown",
         )
         return _paused_notice
-
-    @staticmethod
-    def _hm_write_update_response(response_text: str) -> Optional[str]:
-        """Atomically hand *response_text* to the detached update process; returns the OSError str."""
-        from gateway.run import _noesia_home
-        response_path = _noesia_home / ".update_response"
-        try:
-            tmp = response_path.with_suffix(".tmp")
-            tmp.write_text(response_text, encoding="utf-8")
-            tmp.replace(response_path)
-            (_noesia_home / ".update_prompt.json").unlink(missing_ok=True)
-        except OSError as e:
-            return str(e)
-        return None
-
-    def _hm_update_prompt_reply(self, event: MessageEvent, _quick_key: str) -> Optional[str]:
-        """Consume a reply to a pending ``/update`` prompt (routed to the detached update process via
-        ``.update_response``); None when nothing was consumed. Recognized slash commands must bypass
-        this or /new, /help etc. get silently consumed as update answers."""
-        _up_state = self._peek_session_state(_quick_key)
-        if _up_state is None or not _up_state.persistent.update_prompt_pending:
-            return None
-        # Accept /approve and /deny as shorthand for yes/no
-        cmd = event.get_command()
-        _recognized_cmd = None
-        if cmd in {"approve", "yes"}:
-            response_text = "y"
-        elif cmd in {"deny", "no"}:
-            response_text = "n"
-        else:
-            if cmd:
-                with suppress(Exception):
-                    from noesia_cli.commands import resolve_command as _resolve_update_cmd
-                    _cmd_def = _resolve_update_cmd(cmd)
-                    _recognized_cmd = _cmd_def.name if _cmd_def else None
-            response_text = "" if _recognized_cmd else (event.text or "").strip()
-        if response_text:
-            err = self._hm_write_update_response(response_text)
-            if err is not None:
-                logger.warning("Failed to write update response: %s", err)
-                return t("gateway.update.reply_failed", error=err)
-            _up_state.persistent.update_prompt_pending = False
-            label = response_text if len(response_text) <= 20 else response_text[:20] + "…"
-            return t("gateway.update.reply_sent", label=label)
-        # Recognized slash command during a pending update prompt: write a blank response so the
-        # detached update's ``_gateway_prompt`` returns the prompt's default (typically a safe
-        # "n" / skip) and exits instead of blocking on stdin until the watcher timeout.
-        if _recognized_cmd:
-            err = self._hm_write_update_response("")
-            if err is None:
-                logger.info(
-                    "Recognized /%s during pending update prompt for %s; "
-                    "cancelled prompt with default and dispatching command",
-                    _recognized_cmd, _quick_key,
-                )
-            else:
-                logger.warning("Failed to write cancel response for pending update prompt: %s", err)
-            _up_state.persistent.update_prompt_pending = False
-        return None
 
     async def _hm_clarify_reply(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
@@ -1129,15 +1067,13 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
     async def _hm_pending_reply_intercepts(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
     ) -> Optional[str]:
-        """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
+        """Replies owned by in-flight work: clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
         an admitted turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
         if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
             return None
-        _reply = self._hm_update_prompt_reply(event, _quick_key)
-        if _reply is None:
-            _reply = await self._hm_clarify_reply(event, source, _quick_key)
+        _reply = await self._hm_clarify_reply(event, source, _quick_key)
         if _reply is None:
             _reply = await self._hm_slash_confirm_reply(event, _quick_key)
         return _reply

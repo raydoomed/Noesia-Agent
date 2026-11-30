@@ -255,33 +255,6 @@ def _default_noesia_root_is_opt_data() -> bool:
     return root == _HOSTED_MANAGED_FILES_ROOT
 
 
-def _dashboard_local_update_managed_externally() -> bool:
-    """True when the dashboard should not offer ``noesia update``.
-
-    Containerized dashboards are updated by the outer launcher/image — except a
-    ``git`` install (bind-mounted checkout, e.g. the noesia-webui image), where
-    the update button is the correct path. pip stays blocked in containers: its
-    apply path mutates the running container filesystem.
-    """
-    from noesia_cli.web_server import PROJECT_ROOT
-    from noesia_cli.config import detect_install_method
-    if _default_noesia_root_is_opt_data():
-        return True
-    try:
-        from noesia_constants import is_container
-
-        if not is_container():
-            return False
-    except Exception:
-        return False
-    try:
-        if detect_install_method(PROJECT_ROOT) == "git":
-            return False
-    except Exception:
-        pass
-    return True
-
-
 def _managed_files_policy(request: Optional[Request], *, create_root: bool = True) -> ManagedFilesPolicy:
     raw_forced_root = os.environ.get(_MANAGED_FILES_ROOT_ENV, "").strip()
     if raw_forced_root:

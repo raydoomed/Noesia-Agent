@@ -113,9 +113,9 @@ def restore_cron_prompt_fields_if_degraded(
     snapshot_id: str,
     noesia_home: Optional[Path] = None,
 ) -> Optional[dict[str, Any]]:
-    """Safety net for field-level cron-job degradation across ``noesia update``.
+    """Safety net for field-level cron-job degradation, compared against a snapshot taken minutes earlier.
 
-    A writer active during the update's mutation window replaced every
+    A writer active during a mutation window replaced every
     agent-job ``prompt`` with the job's own ``name`` while the job COUNT
     stayed identical, so the count-based net
     (:func:`restore_cron_jobs_if_emptied`) passed the loss undetected
@@ -124,8 +124,8 @@ def restore_cron_prompt_fields_if_degraded(
 
     Mirrors the field-level pattern of
     :func:`restore_config_model_settings_if_rewritten`: compare the live
-    file against the pre-update snapshot taken minutes earlier by this same
-    update run, and restore ONLY the ``prompt`` field of a live agent job
+    file against the pre-update snapshot taken minutes earlier by the run
+    that took it, and restore ONLY the ``prompt`` field of a live agent job
     whose id matches a snapshot job — never the whole record, never jobs the
     snapshot does not know. Conservative on purpose:
 

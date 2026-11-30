@@ -45,7 +45,7 @@ def source_built_gui_artifacts(noesia_home: Path) -> list[Path]:
 
 
 def desktop_install_record() -> Path:
-    """Where ``noesia update`` records the installed ``Noesia.app`` copies it keeps current. The apps
+    """Where update records the installed ``Noesia.app`` copies it keeps current. The apps
     are machine-wide, so the record sits under the default root whichever profile runs; deleting it
     is what stops an uninstalled app from being put back by the next update."""
     from noesia_constants import get_default_noesia_root

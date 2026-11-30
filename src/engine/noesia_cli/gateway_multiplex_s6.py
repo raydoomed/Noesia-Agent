@@ -3,7 +3,7 @@
 Inside the official image every profile has an s6 slot (``/run/service/gateway-<profile>``). The
 container's boot (``noesia_cli/container_boot.py``) registers every NAMED slot down and lets the
 root slot inherit their autostart intent; ``noesia gateway migrate --multiplex`` (and the hook
-``noesia update`` runs) must be able to do the same thing to a slot that is UP, from inside the
+update runs) must be able to do the same thing to a slot that is UP, from inside the
 running container, without a container restart. Both paths decide "which named intents fold into
 the root slot" through :func:`fold_named_slot_intent` so they can never disagree.
 """

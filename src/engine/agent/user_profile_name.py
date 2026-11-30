@@ -44,9 +44,13 @@ def _is_name_value(value: str) -> bool:
 
 
 def is_name_entry(entry: str) -> bool:
-    """True when the whole entry is a name line — prose that mentions a name is not one."""
+    """True when the whole entry is a name line — prose that mentions a name is not one.
+
+    Same rule as ``profile_name`` (length cap and placeholders included) plus the
+    "whole entry is the name line" gate; the window side carries the identical function.
+    """
     found = NAME_LINE.match(entry)
-    return bool(found) and found.end() == len(entry) and _is_name_value(clean_name(found.group(1)))
+    return bool(found) and found.end() == len(entry) and profile_name(entry) != ""
 
 
 def profile_name(text: str) -> str:

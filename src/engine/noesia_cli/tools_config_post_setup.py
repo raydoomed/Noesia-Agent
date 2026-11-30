@@ -36,7 +36,7 @@ def _ensure_browser_use_cli(*, verbose_hints: bool = False) -> None:
         _print_success("    Browser Use CLI ready (browser-harness, bundled with Noesia)")
     else:
         _print_warning("    browser-harness is missing from Noesia's Python environment")
-        _print_info("    Re-sync it with: noesia update")
+        _print_info("    Re-sync it with: noesia pm install")
     if verbose_hints:
         _info_lines("Local Chrome needs remote debugging: chrome://inspect/#remote-debugging",
                     "Cloud browsers: set BROWSER_USE_API_KEY")

@@ -54,6 +54,11 @@ _MOD_BY_VK = {
 ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 _PROBE_ID = 0x4E53
 
+#: 装钩子失败的重试节奏：有限次指数退避；超过上限只报一次提示，之后按最大间隔继续慢慢试。
+_RETRY_LIMIT = 4
+_RETRY_BASE_SECONDS = 0.3
+_RETRY_MAX_SECONDS = 5.0
+
 
 class _KBDLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [
@@ -179,6 +184,7 @@ class GlobalHotkey(QtCore.QObject):
     pressed = QtCore.Signal()
     released = QtCore.Signal()
     captured = QtCore.Signal(int, int)
+    failed = QtCore.Signal(str)
 
     def __init__(self, parent: QtCore.QObject | None = None) -> None:
         super().__init__(parent)
@@ -266,30 +272,67 @@ class GlobalHotkey(QtCore.QObject):
         return self._hook is not None
 
 
+    def _install_hook(self, u):
+        """装钩子；失败按指数退避重试，绝不因此让调用线程退出。
+
+        装不上一般是别的程序把低级键盘钩子拦了、或者进程权限被临时收紧。以前这里直接
+        return，整条线程跟着结束，`rearm()` 看到 `_hook is None` 也不会再装——热键从此
+        永久失效，用户只觉得「按住说话突然没反应」。现在有限次退避重试 + 超限报一次提示，
+        之后按最大间隔继续慢慢试，装得回去就自己恢复。
+        """
+        attempts = 0
+        delay = _RETRY_BASE_SECONDS
+        while True:
+            hook = u.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0) or None
+            self._last_error = 0 if hook else _kernel32().GetLastError()
+            self._ready.set()
+            if hook is not None or self._stop.is_set():
+                return hook
+            attempts += 1
+            if attempts == _RETRY_LIMIT + 1:
+                logger.warning(
+                    "[热键] 连续 %d 次装不上钩子（错误 %s），按住说话暂时失效；后台继续重试",
+                    attempts, self._last_error,
+                )
+                self.failed.emit(
+                    f"系统不让装键盘钩子（错误 {self._last_error}），按住说话暂时不能用；后台会继续重试"
+                )
+            elif attempts <= _RETRY_LIMIT:
+                logger.warning(
+                    "[热键] 装钩子失败（错误 %s），%.2f 秒后重试", self._last_error, delay
+                )
+            self._stop.wait(delay)
+            delay = min(delay * 2, _RETRY_MAX_SECONDS)
+
     def _run(self) -> None:
         u = _user32()
         self._proc = _HOOKPROC(self._callback)
-        self._hook = u.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0) or None
-        self._last_error = 0 if self._hook else _kernel32().GetLastError()
-        self._ready.set()
-        if not self._hook:
+        hook = self._install_hook(u)
+        self._hook = hook
+        if hook is None:
             return
-        hook = self._hook
         try:
             msg = wt.MSG()
             while not self._stop.is_set() and u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == _WM_REHOOK:
-                    u.UnhookWindowsHookEx(hook)
-                    hook = u.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, None, 0) or None
+                if self._hook is None:
+                    # 重装失败过：有消息经过就再试一次，别让线程空转着死掉。
+                    hook = self._install_hook(u)
                     self._hook = hook
-                    if hook is None:
-                        self._last_error = _kernel32().GetLastError()
-                        break
+                    if hook is None and self._stop.is_set():
+                        return
+                if msg.message == _WM_REHOOK:
+                    if hook is not None:
+                        u.UnhookWindowsHookEx(hook)
+                    hook = self._install_hook(u)
+                    self._hook = hook
+                    continue
+                if hook is None:
                     continue
                 u.TranslateMessage(ctypes.byref(msg))
                 u.DispatchMessageW(ctypes.byref(msg))
         finally:
-            u.UnhookWindowsHookEx(hook)
+            if hook is not None:
+                u.UnhookWindowsHookEx(hook)
             self._hook = None
 
     #

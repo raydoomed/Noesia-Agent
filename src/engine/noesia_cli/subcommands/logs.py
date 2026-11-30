@@ -11,7 +11,7 @@ def build_logs_parser(subparsers, *, cmd_logs: Callable) -> None:
     logs_parser = subparsers.add_parser(
         "logs",
         help="View and filter Noesia log files",
-        description="View, tail, and filter agent.log / errors.log / gateway.log / gui.log / desktop.log / update.log / desktop-update-handoff.log",
+        description="View, tail, and filter agent.log / errors.log / gateway.log / gui.log / desktop.log / desktop-update-handoff.log",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
@@ -21,7 +21,6 @@ Examples:
     noesia logs gateway -n 100     Show last 100 lines of gateway.log
     noesia logs gui -f             Follow gui.log in real time
     noesia logs desktop -f         Follow desktop.log (Electron app boot/backend)
-    noesia logs update             Show last 50 lines of update.log (noesia update mirror)
     noesia logs handoff            Show last 50 lines of desktop-update-handoff.log
     noesia logs --level WARNING    Only show WARNING and above
     noesia logs --session abc123   Filter by session ID

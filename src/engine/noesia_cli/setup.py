@@ -19,7 +19,7 @@ from typing import Callable
 
 from noesia_cli.curses_ui import MenuNavigationEvent, MenuNavigationStart
 # Config helpers are re-exported (tests patch them on this module). display_noesia_home is
-# imported lazily at call sites (stale-module safety during noesia update).
+# imported lazily at call sites (stale-module safety during update).
 from noesia_cli.config import (
     cfg_get, DEFAULT_CONFIG, get_noesia_home, get_config_path, get_env_path, load_config, save_config,
     save_env_value, remove_env_value, get_env_value, ensure_noesia_home,

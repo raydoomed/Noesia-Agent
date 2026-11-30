@@ -1,7 +1,7 @@
-"""QQ Bot inline keyboards + approval / update-prompt helpers. A button click dispatches an
+"""QQ Bot inline keyboards + approval helpers. A button click dispatches an
 ``INTERACTION_CREATE`` event carrying the button's ``data``; the bot must ACK promptly via
 ``PUT /interactions/{id}`` or the user sees an error indicator. ``button_data`` formats:
-``approve:<session_key>:<decision>`` (allow-once|allow-always|deny) and ``update_prompt:<answer>`` (y|n).
+``approve:<session_key>:<decision>`` (allow-once|allow-always|deny).
 Ported from WideLee's qqbot-agent-sdk v1.2.2 (authorship via Co-authored-by)."""
 
 from __future__ import annotations
@@ -11,11 +11,9 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Dict, List, Optional
 
 APPROVAL_BUTTON_PREFIX = "approve:"
-UPDATE_PROMPT_PREFIX = "update_prompt:"
 
 # session_key may itself contain colons (agent:main:qqbot:c2c:OPENID): greedy group, decision trails.
 _APPROVAL_DATA_RE = re.compile(r"^approve:(.+):(allow-once|allow-always|deny)$")
-_UPDATE_PROMPT_RE = re.compile(r"^update_prompt:(y|n)$")
 
 def _to_dict(value: Any) -> Any:
     """Serialize a dataclass tree in field-declaration order (the wire shape)."""
@@ -82,11 +80,6 @@ def parse_approval_button_data(button_data: str) -> Optional[tuple[str, str]]:
     return m.groups() if (m := _APPROVAL_DATA_RE.match(button_data or "")) else None
 
 
-def parse_update_prompt_button_data(button_data: str) -> Optional[str]:
-    """Parse update-prompt ``button_data`` into ``'y'`` / ``'n'`` or ``None``."""
-    return m.group(1) if (m := _UPDATE_PROMPT_RE.match(button_data or "")) else None
-
-
 def _single_row_keyboard(group_id: str, *buttons: tuple) -> InlineKeyboard:
     """One row of callback buttons from ``(id, label, visited_label, data, style)`` tuples."""
     row = KeyboardRow(buttons=[
@@ -105,12 +98,6 @@ def build_approval_keyboard(session_key: str, *, allow_permanent: bool = True) -
         buttons.append(("always", "⭐ 始终允许", "已始终允许", f"{prefix}:allow-always", 1))
     buttons.append(("deny", "❌ 拒绝", "已拒绝", f"{prefix}:deny", 0))
     return _single_row_keyboard("approval", *buttons)
-
-
-def build_update_prompt_keyboard() -> InlineKeyboard:
-    """Build a Yes/No keyboard for update confirmation prompts."""
-    return _single_row_keyboard("update_prompt", ("yes", "✓ 确认", "已确认", f"{UPDATE_PROMPT_PREFIX}y", 1),
-                                ("no", "✗ 取消", "已取消", f"{UPDATE_PROMPT_PREFIX}n", 0))
 
 
 @dataclass

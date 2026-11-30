@@ -1,8 +1,7 @@
 """pm sync receipts: the machine-readable surface for venv operations.
 
 Every pm venv sync — startup, plugin install, update rebuild — writes a
-receipt with the SAME schema the updater's receipts use
-(noesia_cli.update_receipt), into the same
+receipt with the SAME schema the receipts use, into the same
 ``<NOESIA_HOME>/logs/update_receipts/`` dir with a ``kind`` field
 separating kinds. One reader (``noesia pm status``, desktop IPC) serves
 every surface: a failed venv rebuild is as reportable as a failed
@@ -23,15 +22,6 @@ Two hazards of ContextVar state are handled explicitly:
   to ``finalize(..., token=...)`` restores the OUTER receipt instead of
   discarding it. The ambient no-token begin→finalize stays as-is (the
   existing linear consumers — pm sync, the plugin-check cadence).
-
-Correlation: ``begin`` stamps the receipt with the ambient update
-correlation id (derived from the open update receipt's own identity in
-the same context). ``finalize`` files the finished receipt under that
-id in a per-context map, and the updater embeds only the entry carrying
-ITS OWN id (``last_for_update``), never latest.json — a sync that
-finished before the update began, a standalone sync, or one from a
-concurrent thread cannot be misattributed to it, and a nested update's
-sync never displaces the outer update's entry.
 """
 
 from __future__ import annotations
@@ -102,19 +92,8 @@ def accept_worker_receipt(data: Optional[dict[str, Any]], update_id: Optional[st
 
 
 def _ambient_update_id() -> Optional[str]:
-    """The update correlation id in force in this context, or None.
-
-    Lazy import: noesia_cli.update_receipt imports pm.receipt at embed
-    time, so this direction must stay function-scoped. Never raises."""
-    worker = _worker_update.get()
-    if worker is not None:
-        return worker[0]
-    try:
-        from noesia_cli.update_receipt import current_correlation_id
-
-        return current_correlation_id()
-    except Exception:
-        return None
+    """The update correlation id in force in this context, or None."""
+    return None
 
 
 def _utc_now_iso() -> str:
@@ -136,7 +115,7 @@ def begin(kind: str) -> contextvars.Token:
     outer receipt survives the inner finalize.
 
     The receipt is stamped with the ambient update correlation id (the
-    ``noesia update`` this sync belongs to), or None for a standalone
+    update this sync belongs to), or None for a standalone
     sync — the id is what makes the updater's embed selective."""
     return _current.set(
         {

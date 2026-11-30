@@ -5,11 +5,11 @@ Pre-reexec updaters (Noesia ≤ v2026.9.14) purged only package prefixes
 root modules like ``utils`` cached in the updater process. The post-pull
 gateway-restart phase then imports new ``noesia_cli.gateway`` /
 ``noesia_cli.config`` into that process; those need symbols the stale
-``utils`` lacks (``file_signature``), and ``noesia update`` exits 1 with
+``utils`` lacks (``file_signature``), and update exits 1 with
 ``gateway auto-restart failed: cannot import name 'file_signature' from
 'utils'``.
 
-Post-swap hand-off (``noesia_cli.update_handoff``) makes this class dead for
+Post-swap hand-off makes this class dead for
 updaters that already include it. This module is the bridge for the one
 upgrade from a pre-handoff release onto a tree that needs new root symbols:
 freshly imported ``noesia_cli`` code drops the incomplete cache before

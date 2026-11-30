@@ -6,7 +6,7 @@ Run via ``python -m gateway.run`` or ``python cli.py --gateway``."""
 # noesia_bootstrap must be the very first import (UTF-8 stdio on Windows; no-op on POSIX).
 try:
     import noesia_bootstrap
-except ModuleNotFoundError as exc:  # a partial ``noesia update`` can leave the bootstrap unregistered
+except ModuleNotFoundError as exc:  # a partial update can leave the bootstrap unregistered
     if exc.name != "noesia_bootstrap":
         raise  # the bootstrap exists but cannot load: skipping it would skip PM activation
 
@@ -2936,10 +2936,10 @@ def _get_channel_override(
 
 
 def _resolve_noesia_bin() -> Optional[list[str]]:
-    """Noesia update/restart argv: the running interpreter's ``python -m noesia_cli.main``
+    """Noesia restart argv: the running interpreter's ``python -m noesia_cli.main``
     (exactly this install), else ``noesia`` on PATH, else None. The module argv must win: a
     PATH-first lookup lets an attacker-planted ``noesia`` shadow the running install when
-    /update or /restart re-execs it (#111569)."""
+    /restart re-execs it (#111569)."""
     try:
         import importlib.util
         if importlib.util.find_spec("noesia_cli") is not None:
@@ -3397,7 +3397,6 @@ class GatewayRunner(
     _session_ephemeral_pin = legacy_dict_property("_session_ephemeral_pin")
     _session_vc_last = legacy_dict_property("_session_vc_last")
     _pending_approvals = legacy_dict_property("_pending_approvals")
-    _update_prompt_pending = legacy_dict_property("_update_prompt_pending")
 
     def _sessions_map(self) -> dict[str, SessionState]:
         """Per-session state map; lazily created so bare ``object.__new__`` test runners work."""
@@ -3713,8 +3712,8 @@ class GatewayRunner(
     def _update_runtime_status(self, gateway_state: Optional[str] = None, exit_reason: Optional[str] = None) -> None:
         if getattr(self, "_startup_cleanup_only", False):
             return  # cleanup of a start that never ran keeps its startup verdict (startup_failed)
-        # ``active_work`` names each unit only while draining — that is when an observer (``noesia
-        # update``) needs to know WHAT holds the gateway open; a per-turn write would be wasted I/O.
+        # ``active_work`` names each unit only while draining — that is when an observer (health
+        # checks, the dashboard) needs to know WHAT holds the gateway open; a per-turn write would be wasted I/O.
         active_work = self._describe_active_work() if gateway_state == "draining" else None
         _write_runtime_status_quiet(
             gateway_state=gateway_state, exit_reason=exit_reason,
@@ -3966,14 +3965,6 @@ class GatewayRunner(
         return False
 
     _reply_anchor_for_event = staticmethod(_reply_anchor_for_event)
-
-    # Built-in platforms where ``/update`` is allowed (programmatic interfaces must not trigger updates).
-    # Plugin-migrated platforms declare ``allow_update_command=True`` on their ``PlatformEntry`` instead.
-    _UPDATE_ALLOWED_PLATFORMS = frozenset({
-        Platform.TELEGRAM, Platform.SLACK, Platform.WHATSAPP, Platform.SIGNAL, Platform.MATRIX,
-        Platform.EMAIL, Platform.SMS, Platform.DINGTALK,
-        Platform.FEISHU, Platform.WECOM, Platform.WECOM_CALLBACK, Platform.WEIXIN, Platform.BLUEBUBBLES, Platform.QQBOT, Platform.LOCAL,
-    })
 
     def _set_session_env(self, context: SessionContext) -> list:
         """Set session context variables (contextvars, not os.environ, so concurrent messages can't

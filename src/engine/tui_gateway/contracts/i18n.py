@@ -14,7 +14,6 @@ from .registry import method
 
 class LocaleSurface(WireEnum):
     core = "core"
-    tui = "tui"
     desktop = "desktop"
 
 

@@ -899,6 +899,10 @@ def _resume_response(
                "started_at": record["created_at"] if started_at is None else started_at, "status": status}
     if auto_continue is not None:
         payload["auto_continue"] = auto_continue
+    # 顶层 `pending`：app 的横幅只读顶层（`engine_wire` 的 `_note_pending(result.get("pending"))`），
+    # 塞进 info 里等于没塞。
+    from gateway.session_local import pending_view_rows
+    payload["pending"] = pending_view_rows(getattr(ctx, "db", None), ctx.target)
     return _ok(ctx.rid, _attach_todo_state(payload, record))
 
 
@@ -1140,7 +1144,7 @@ def _(rid, params: dict) -> dict:
         return err
     current = str(params.get("current_session_id") or "")
     # ``_finalized`` sessions linger until the reaper pops them (they inflated the footer). Do NOT filter on
-    # the WS-detached sentinel: detached is attachable until grace-reap, and ``noesia --tui`` rides stdio.
+    # the WS-detached sentinel: detached is attachable until grace-reap, and the CLI rides stdio.
     # Keep insertion order (focused must not jump).
     rows = [_session_live_item(sid, session, current) for sid, session in snapshot if not session.get("_finalized")]
     return _ok(rid, {"sessions": rows})

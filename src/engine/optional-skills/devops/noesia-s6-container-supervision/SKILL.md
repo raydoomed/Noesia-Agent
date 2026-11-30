@@ -56,7 +56,7 @@ If you're just running the Noesia Agent and want to use Docker, see `website/doc
 │
 └── CMD ("main program")               ← /opt/noesia/docker/main-wrapper.sh
     └── routes user args: bare exec | noesia subcommand | noesia (no args)
-        — exec'd by /init with stdin/stdout/stderr inherited (TTY for --tui)
+        — exec'd by /init with stdin/stdout/stderr inherited (TTY when interactive)
 ```
 
 ## Key files

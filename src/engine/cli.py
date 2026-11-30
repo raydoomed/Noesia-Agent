@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Noesia Agent CLI — interactive terminal interface (``python cli.py --help`` for usage)."""
 
-# Must be the very first import (UTF-8 stdio on Windows). Missing only mid-``noesia update``.
+# Must be the very first import (UTF-8 stdio on Windows). Missing only mid-update.
 try:
     import noesia_bootstrap
 except ModuleNotFoundError as exc:
@@ -454,7 +454,7 @@ def _arm_exit_watchdog_on_shutdown_signal() -> None:
     several wedge points BEFORE ``_run_cleanup`` arms the normal watchdog: a main thread parked in a syscall
     that never observes the unwind, a prompt_toolkit teardown that never returns, or an agent worker
     blocking the ``finally``. When that happens the process has NO backstop and a "dead" CLI lingers
-    (observed: ``noesia --tui`` alive ~47 min at 4% CPU after terminal close — the #65998 class).
+    (observed: an interactive chat child alive ~47 min at 4% CPU after terminal close — the #65998 class).
     """
     global _signal_watchdog_armed
     if _signal_watchdog_armed:
@@ -1135,7 +1135,7 @@ class NoesiaCLI(CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, 
         "context": ("_show_context_breakdown", True), "egress": ("_cmd_egress", True),
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_toggle_verbose", False), "yolo": ("_toggle_yolo", False),
         "compress": ("_manual_compress", True),
-        "insights": ("_show_insights", True), "update": ("_cmd_update", True),
+        "insights": ("_show_insights", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "reload-mcp": ("_confirm_and_reload_mcp", True), "reload-skills": ("_cmd_reload_skills", True),
         "plugins": ("_cmd_plugins", True), "stop": ("_handle_stop_command", False),
@@ -1514,13 +1514,6 @@ class NoesiaCLI(CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, 
             # A resize right before exit leaves its recovery (and the paints it held) unrun.
             _release_paints()
             self._tui_shutdown()
-
-        # /update relaunch happens here, after prompt_toolkit restored terminal modes, on the
-        # main thread (the process_loop thread would skip cleanup / only exit itself on Windows).
-        if self._pending_relaunch:
-            from noesia_cli.relaunch import relaunch
-            relaunch(self._pending_relaunch, preserve_inherited=False)
-            return
 
         try:
             from noesia_cli.console_window import close_console_window

@@ -112,7 +112,7 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
     "help", "new", "stop", "status", "egress", "resume", "sessions", "model",
-    "debug", "restart", "update", "verbose", "commands",
+    "debug", "restart", "verbose", "commands",
     "approve", "deny", "queue", "steer", "bg", "btw",
     "reasoning", "usage", "platforms", "platform", "profile", "whoami")
 
@@ -382,7 +382,7 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_NOESIA_ONLY = frozenset({
-    "moa", "debug", "egress", "init", "version", "diff", "update", "heartbeat",
+    "moa", "debug", "egress", "init", "version", "diff", "heartbeat",
     "refine", "review", "pause", "whoami", "platform", "insights",
     # Recovery-only, after a restart lost a turn: `/noesia discard` reaches it.
     "discard",

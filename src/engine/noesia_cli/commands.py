@@ -15,7 +15,6 @@ from typing import Optional
 
 from utils import is_truthy_value
 from agent.i18n import t
-from noesia_constants import INDICATOR_STYLES
 
 logger = logging.getLogger(__name__)
 
@@ -228,9 +227,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                desktop="advanced"),
     CommandDef("skin", "Show or change the display skin/theme", "Configuration",
                cli_only=True, args_hint="[name]", argument_mode="options"),
-    CommandDef("indicator", "Pick the TUI busy-indicator style", "Configuration",
-               cli_only=True, args_hint=f"[{'|'.join(INDICATOR_STYLES)}]",
-               subcommands=INDICATOR_STYLES, desktop="terminal"),
     CommandDef("voice", "Toggle voice mode", "Configuration",
                args_hint="[on|off|tts|status]", subcommands=("on", "off", "tts", "status"),
                desktop="composer-voice"),
@@ -332,8 +328,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True, desktop="terminal"),
     CommandDef("image", "Attach a local image file for your next prompt", "Info",
                cli_only=True, args_hint="<path>", desktop="terminal"),
-    CommandDef("update", "Update Noesia Agent to the latest version", "Info",
-               busy_policy="dispatch", desktop="terminal"),
     CommandDef("version", "Show Noesia Agent version", "Info", aliases=("v",),
                busy_policy="dispatch", execute="version"),
     CommandDef("debug", "Upload debug report (system info + logs) and get shareable links", "Info",
